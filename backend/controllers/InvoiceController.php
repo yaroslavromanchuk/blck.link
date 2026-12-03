@@ -104,12 +104,19 @@ class InvoiceController extends Controller
 
         $data = $query->one();
 
+        $actPdfStates = [];
+        $invoiceItemsController = new InvoiceItemsController('invoice-items', $this->module);
+        foreach ($dataProvider->getModels() as $invoiceItem) {
+            $actPdfStates[$invoiceItem->id] = $invoiceItemsController->getActPdfState((int)$invoiceItem->id);
+        }
+
         return $this->render('view', [
             'model' => $this->findModel($id),
             'searchModel' => $searchModel,
             'dataProvider' => $dataProvider,
             'modelItems' => $modelItems,
-            'total' => $data
+            'total' => $data,
+            'actPdfStates' => $actPdfStates
         ]);
     }
 

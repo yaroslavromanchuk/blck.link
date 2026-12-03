@@ -22,6 +22,9 @@ use yii\bootstrap\Modal;
 /* @var $modelItems backend\models\InvoiceItems */
 /* @var $searchModel backend\models\InvoiceItemsSearch */
 /* @var $total array */
+/* @var $actPdfStates array */
+
+$actPdfStates = $actPdfStates ?? [];
 
 $this->title = $model->invoice_id;
 $this->params['breadcrumbs'][] = ['label' => Yii::t('app', 'Інвойси'), 'url' => ['index']];
@@ -554,9 +557,12 @@ $this->params['breadcrumbs'][] = $this->title;
                                     'data-placement' => 'top',
                                 ]);
                             },
-                        'pdf-act' => function ($url, $item, $key) {
-                            $controller = Yii::$app->controller;
-                            $state = $controller->getActPdfState((int)$item->id);
+                        'pdf-act' => function ($url, $item, $key) use ($actPdfStates) {
+                            $state = $actPdfStates[$item->id] ?? [
+                                'filename' => null,
+                                'url' => null,
+                                'exists' => false,
+                            ];
                             $html = [];
 
                             if ($state['exists']) {
