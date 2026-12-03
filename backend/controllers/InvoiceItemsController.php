@@ -439,7 +439,7 @@ class InvoiceItemsController extends Controller
         return $date->format('Y_m_d') . "_{$name}.pdf";
     }
 
-    public function actionPdfAct(int $id, $redirect = true, array $invoiceItemsIds = [])
+    public function actionPdfAct(int $id, $redirect = true, array $invoiceItemsIds = [], bool $force = false)
     {
         $this->layout = 'pdf';
         $model = $this->findModel($id);
@@ -479,11 +479,15 @@ class InvoiceItemsController extends Controller
         $filename = $this->getActPdfName($id);
 
 		$filePath = self::getHomePage() . 'pdf/' . $filename;
-        clearstatcache(true, $filePath);
+       // clearstatcache(true, $filePath);
 
-        if (file_exists($filePath) && $redirect) {
-           //$this->redirect("/pdf/".$filename);
-            header("Location: /pdf/".$filename);
+        if ($force && is_file($filePath)) {
+            @unlink($filePath);
+            clearstatcache(true, $filePath);
+        }
+
+        if (is_file($filePath) && !$force && $redirect) {
+            header('Location: /pdf/' . rawurlencode($filename));
             exit;
         }
 
@@ -1150,8 +1154,6 @@ class InvoiceItemsController extends Controller
      * @return string
      * @throws \Box\Spout\Common\Exception\IOException
      * @throws \Box\Spout\Writer\Exception\WriterNotOpenedException
-     */
-    /**
      * Streaming XLSX export for partner reports over 100,000 rows.
      * It writes rows directly to disk and preserves the same three-sheet data layout
      * as generateReportPartner(), without PhpSpreadsheet formatting/materialization.
@@ -1177,7 +1179,7 @@ class InvoiceItemsController extends Controller
             . ', ' . $model->artist->name,
         ], $headerStyle));
 
-        $balanceService = new ArtistBalanceService();
+        $artistBalanceService = new ArtistBalanceService();
         $balance = [];
         //$sum = ['USD' => 0, 'EUR' => 0, 'UAH' => 0];
         $curs = ['EUR' => 1, 'UAH' => 1, 'USD' => 1];
@@ -1205,7 +1207,7 @@ class InvoiceItemsController extends Controller
             $currencyName = $_model->invoice->currency->currency_name;
             $curs[$currencyName] = (float)$_model->invoice->exchange;
 
-            $balance[$_model->invoice->currency_id] = $balanceService->getBalanceForReport(
+            $balance[$_model->invoice->currency_id] = $artistBalanceService->getBalanceForReport(
                 $_model->artist_id,
                 $_model->invoice->quarter,
                 $_model->invoice->year,
@@ -1219,7 +1221,7 @@ class InvoiceItemsController extends Controller
             $currencyName = $currencyId == Currency::EUR
                 ? 'EUR'
                 : ($currencyId == Currency::UAH ? 'UAH' : 'USD');
-            $balance[$currencyId] = $balanceService->getBalanceForReport(
+            $balance[$currencyId] = $artistBalanceService->getBalanceForReport(
                 $model->artist_id,
                 $model->invoice->quarter,
                 $model->invoice->year,
@@ -1729,7 +1731,7 @@ class InvoiceItemsController extends Controller
         $workSheet->getColumnDimension('B')->setWidth(15);
         $workSheet->getColumnDimension('C')->setWidth(10);
         $workSheet->getStyle('A1:C1')->getFont()->setBold(true);
-        
+
         $workSheet->fromArray([[
             $model->artist->translateDocument('Виконавець'),
             $model->artist->translateDocument('Сума Роялті'),
@@ -2155,14 +2157,14 @@ class InvoiceItemsController extends Controller
                             INNER JOIN invoice i2 ON i2.invoice_id = ii.invoice_id
                             INNER JOIN invoice_items ii2 ON ii2.payment_invoice_id = ii.invoice_id AND ii.artist_id = ii2.artist_id
 				            INNER JOIN invoice i ON i.invoice_id = ii2.invoice_id
-                            
+
                             INNER JOIN aggregator_report ar ON ar.id = i.aggregator_report_id
                                 and ar.report_status_id = 2
                             INNER JOIN aggregator_report_item ari ON ari.report_id = ar.id
                                 and ii2.track_id = ari.track_id
                             INNER JOIN track t ON t.id = ii2.track_id
                                 and ii.artist_id = t.artist_id
-                    
+
                         WHERE ii.invoice_id in ($invoiceIds)
                           AND ii2.artist_id = :artist_id
                           AND i2.quarter = i.quarter
@@ -2269,32 +2271,32 @@ class InvoiceItemsController extends Controller
             	sum(ari.count) as count,
                	ROUND(sum(ari.amount), 5) as amount,
                	ROUND(sum(ari.amount * ii2.percentage / 100), 5) as amount_2,
-                
+
                 ar.aggregator_id,
                 i.currency_id
-                
+
 			FROM `invoice_items` ii
                 INNER JOIN invoice_items ii2 ON ii2.payment_invoice_id = ii.invoice_id and ii.artist_id = ii2.artist_id
 				INNER JOIN invoice i ON i.invoice_id = ii2.invoice_id
-				
+
 				INNER JOIN aggregator_report ar ON ar.id = i.aggregator_report_id
 					and ar.report_status_id = 2
 				INNER JOIN aggregator_report_item ari ON ari.report_id = ar.id
 					and ii2.track_id = ari.track_id
 				INNER JOIN track t ON t.id = ii2.track_id
 					and ii.artist_id = t.artist_id
-				
+
                 WHERE ii.invoice_id in ($invoiceIds)
                   AND ii2.artist_id = :artist_id
                    GROUP BY i.currency_id, ari.track_id, ari.platform, ari.country, ari.date_report
               ) as qq
                 LEFT JOIN currency c ON c.currency_id= qq.currency_id
-    
+
 				LEFT JOIN aggregator agg ON agg.aggregator_id = qq.aggregator_id
 				LEFT JOIN aggregator_type_use atu ON atu.type_id = agg.type_use_id
 				LEFT JOIN aggregator_service a_s ON a_s.service_id = agg.service_id
                 LEFT JOIN ownership o ON o.id = agg.ownership_type
-                
+
 				LEFT JOIN (
 					SELECT aggregator_id, GROUP_CONCAT(ot_.name) as name
 					FROM aggregator_to_ownership_type
@@ -2303,7 +2305,7 @@ class InvoiceItemsController extends Controller
 				) as a2ow ON a2ow.aggregator_id = agg.aggregator_id
         WHERE qq.amount_2 <> 0
         ORDER BY qq.currency_id ASC, qq.track_id ASC, qq.date_report ASC";
-        
+
         return Yii::$app->db->createCommand($query)
             ->bindValue(':artist_id', $artist_id)
             ->queryAll();
@@ -2373,7 +2375,7 @@ class InvoiceItemsController extends Controller
             ->bindValue(':currency_id', $currency_id)
             ->queryAll();
     }
-	
+
     private function getReportData(int $invoice_id, int $artist_id, bool $groupBy = false): \yii\db\DataReader|array
     {
         if ($groupBy) {
@@ -2417,7 +2419,7 @@ class InvoiceItemsController extends Controller
         		INNER JOIN invoice i2 ON i2.invoice_id = ii.invoice_id
                 INNER JOIN invoice_items ii2 ON ii2.payment_invoice_id = ii.invoice_id
 				INNER JOIN invoice i ON i.invoice_id = ii2.invoice_id
-				
+
 				INNER JOIN aggregator_report ar ON ar.id = i.aggregator_report_id
 					and ar.report_status_id = 2
 				INNER JOIN aggregator_report_item ari ON ari.report_id = ar.id
@@ -2443,7 +2445,7 @@ class InvoiceItemsController extends Controller
 					WHERE t2p.artist_id = :artist_id
 					GROUP BY t2p.artist_id, t2p.track_id, a2ot.aggregator_id
 				) as t2p ON t2p.aggregator_id = agg.aggregator_id
-                        and t2p.artist_id = ii2.artist_id 
+                        and t2p.artist_id = ii2.artist_id
                         and t2p.track_id = t.id
                 LEFT JOIN track_to_percentage t2p2 ON t2p2.track_id = t.id and t2p2.artist_id = t.artist_id and t2p2.ownership_type = 5
                 WHERE ii.artist_id = ii2.artist_id
@@ -2529,7 +2531,7 @@ class InvoiceItemsController extends Controller
                    		and i2.quarter = i.quarter
                    		and i2.year = i.year
                   ";
-		
+
 		if ($groupBy) {
 			$query .= "
 				 GROUP BY ari.track_id
@@ -2543,7 +2545,7 @@ class InvoiceItemsController extends Controller
 				ORDER BY ari.track_id ASC, ari.date_report ASC
         	";
 		}
-        
+
 
         return Yii::$app->db->createCommand($query)
             ->bindValue(':invoice_id', $invoice_id)
@@ -2618,15 +2620,15 @@ class InvoiceItemsController extends Controller
         }
 
         $q .= "
-            AND i.invoice_type = 2 
+            AND i.invoice_type = 2
             AND i.quarter = {$invoiceItem->invoice->quarter}
             AND i.`year` = {$invoiceItem->invoice->year}
             AND i.invoice_id != {$invoiceItem->invoice_id}
             ";
 
         if (!empty($logTypeId)) {
-            $q .= " LEFT JOIN invoice_log il ON il.invoice_id = i.invoice_id 
-                    and il.artist_id = ii.artist_id 
+            $q .= " LEFT JOIN invoice_log il ON il.invoice_id = i.invoice_id
+                    and il.artist_id = ii.artist_id
                     and il.log_type_id = {$logTypeId}
                     ";
         }

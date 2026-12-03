@@ -14,6 +14,7 @@ use yii\widgets\DetailView;
 use yii\grid\GridView;
 use yii\widgets\Pjax;
 use backend\models\InvoiceLogType;
+use yii\bootstrap\Modal;
 
 /* @var $this yii\web\View */
 /* @var $model backend\models\Invoice */
@@ -554,13 +555,44 @@ $this->params['breadcrumbs'][] = $this->title;
                                 ]);
                             },
                         'pdf-act' => function ($url, $item, $key) {
-                            return Html::a('<span class="glyphicon glyphicon-floppy-save" style="font-size: x-large;"></span>', $url, [
-                                'title' => Yii::t('yii', 'Акт-pdf'),
+                            $controller = Yii::$app->controller;
+                            $state = $controller->getActPdfState((int)$item->id);
+                            $html = [];
+
+                            if ($state['exists']) {
+                                $html[] = Html::button('<span class="glyphicon glyphicon-eye-open"></span>', [
+                                    'class' => 'btn btn-default btn-xs act-pdf-preview',
+                                    'title' => 'Переглянути існуючий акт у модальному вікні',
+                                    'aria-label' => 'Переглянути існуючий акт',
+                                    'data-toggle' => 'modal',
+                                    'data-target' => '#act-pdf-preview-modal',
+                                    'data-url' => $state['url'],
+                                ]);
+                                $html[] = Html::a('<span class="glyphicon glyphicon-download-alt"></span>', $state['url'], [
+                                    'class' => 'btn btn-success btn-xs',
+                                    'title' => 'Скачати акт-pdf',
+                                    'target' => '_blank',
+                                    'style' => 'margin-left:4px;',
+                                ]);
+                            }
+
+                            $html[] = Html::a('<span class="glyphicon glyphicon-refresh"></span>', Url::to([
+                                'invoice-items/pdf-act',
+                                'id' => $item->id,
+                                'force' => 1,
+                            ]), [
+                                'class' => 'btn btn-warning btn-xs act-pdf-regenerate',
+                                'title' => $state['exists'] ? 'Перегенерувати акт' : 'Згенерувати акт-pdf',
                                 'target' => '_blank',
-                                'data-toggle'=>'tooltip',
-                                'data-placement'=>'left',
+                                'style' => 'margin-left:4px;',
+                                'data-confirm' => $state['exists']
+                                    ? 'Перегенерувати акт і замінити існуючий PDF?'
+                                    : null,
                             ]);
+
+                            return implode('', $html);
                         },
+
                         'export-act' => function ($url, $item, $key) {
                             return Html::a('<span class="glyphicon glyphicon-paste" style="font-size: x-large;margin-left: 20px"></span>', $url, [
                                 'title' => Yii::t('yii', 'Звіт-xlsx'),
@@ -632,7 +664,7 @@ let key = 'td' + id;
 });
 */
 
-$this->registerJs("
+$this->registerJs(<<<'JS'
 $(document).on('click', '.btn-notify', function (e) {
 e.preventDefault();
 let id = $(this).data('id');
@@ -691,5 +723,27 @@ let key = 'td' + id;
     
     return false;
 });
-");
-    ?>
+JS);
+?>
+
+<?php
+Modal::begin([
+    'id' => 'act-pdf-preview-modal',
+    'header' => '<h4>Перегляд згенерованого акта</h4>',
+    'size' => Modal::SIZE_LARGE,
+]);
+?>
+<div id="act-pdf-preview-content" style="height:75vh;"></div>
+<?php Modal::end(); ?>
+
+<?php
+$this->registerJs(<<<'JS'
+$(document).on('click', '.act-pdf-preview', function () {
+    var url = $(this).attr('data-url');
+    $('#act-pdf-preview-content').html('<iframe src="' + url + '#toolbar=1" style="width:100%;height:100%;border:0;"></iframe>');
+});
+$('#act-pdf-preview-modal').on('hidden.bs.modal', function () {
+    $('#act-pdf-preview-content').empty();
+});
+JS);
+?>
