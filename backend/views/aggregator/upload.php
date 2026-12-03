@@ -207,7 +207,7 @@ $this->registerCss(<<< CSS
 .upload-warning-panel {
     margin-top: 24px;
     background: #fff;
-    border: 1px solid #e5e7eb;
+    border: 1px solid #e7f1ff;
     border-radius: 12px;
     padding: 20px;
     box-shadow: 0 8px 18px rgba(15, 23, 42, 0.04);
@@ -509,10 +509,10 @@ $(function() {
         });
 
         var html = '<div class="invalid-rows-panel" style="margin-top:20px;">' +
-            '<h4 class="mt-0 mb-15">Невалідні ISRC рядки</h4>' +
+            '<h4 class="mt-0 mb-15">Помилки рядків звіту</h4>' +
             '<div class="table-responsive">' +
             '<table class="table table-bordered table-striped table-hover" style="margin-bottom:0;">' +
-            '<thead><tr><th>Рядок</th><th>Значення</th><th>Опис помилки</th><th>Зайвий / неправильний символ</th></tr></thead>' +
+            '<thead><tr><th>Рядок</th><th>Значення</th><th>Опис помилки</th><th>Код / символ</th></tr></thead>' +
             '<tbody>' + rowsHtml + '</tbody>' +
             '</table>' +
             '</div>' +

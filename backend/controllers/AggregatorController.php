@@ -556,20 +556,40 @@ class AggregatorController extends Controller
                     ];
                 }
 
-                $normalizedRawIsrc = strtoupper($rawIsrc);
+                if ($cache['aggregator_id'] == 2) {
+                    if (!array_key_exists($cleanIsrc, $foundBroma)
+                        || trim((string)($foundBroma[$cleanIsrc] ?? '')) === '') {
+                        throw new RuntimeException(json_encode($buildInvalidRowPayload(
+                            $rowNumber,
+                            $rawIsrc,
+                            'Відсутній мапінг у таблиці broma: не знайдено ISRC для унікального коду ' . $cleanIsrc,
+                            $cleanIsrc
+                        ), JSON_THROW_ON_ERROR));
+                    }
+
+                    $cleanIsrc = preg_replace('/[^A-Z0-9]/i', '', trim((string)$foundBroma[$cleanIsrc]));
+                    if ($cleanIsrc === '') {
+                        throw new RuntimeException(json_encode($buildInvalidRowPayload(
+                            $rowNumber,
+                            $rawIsrc,
+                            'Некоректний або порожній ISRC у мапінгу таблиці broma',
+                            $rawIsrc
+                        ), JSON_THROW_ON_ERROR));
+                    }
+                }
+
+                $normalizedRawIsrc = strtoupper($cleanIsrc);
                 $isrcPattern = '/^(?:ISRC[\s-]*)?[A-Z]{2}[\s-]*[A-Z0-9]{3}[\s-]*\d{2}[\s-]*\d{5}[\s-]*$/';
                 if (!preg_match($isrcPattern, $normalizedRawIsrc)) {
                     $issue = $detectInvalidIsrcIssue($rawIsrc);
                     throw new RuntimeException(json_encode($buildInvalidRowPayload(
                         $rowNumber,
                         $rawIsrc,
-                        $issue['issue'],
-                        $issue['symbol']
+                        $cache['aggregator_id'] == 2
+                            ? 'Некоректний ISRC у мапінгу таблиці broma: ' . $normalizedRawIsrc
+                            : $issue['issue'],
+                        $cache['aggregator_id'] == 2 ? $cleanIsrc : $issue['symbol']
                     ), JSON_THROW_ON_ERROR));
-                }
-
-                if ($cache['aggregator_id'] == 2) {
-                    $cleanIsrc = $foundBroma[$cleanIsrc] ?? $cleanIsrc;
                 }
 
                 $isrcObj = new Isrc($cleanIsrc);
@@ -578,8 +598,10 @@ class AggregatorController extends Controller
                     throw new RuntimeException(json_encode($buildInvalidRowPayload(
                         $rowNumber,
                         $rawIsrc,
-                        $issue['issue'],
-                        $issue['symbol']
+                        $cache['aggregator_id'] == 2
+                            ? 'Знайдений у broma ISRC не пройшов валідацію: ' . $cleanIsrc
+                            : $issue['issue'],
+                        $cache['aggregator_id'] == 2 ? $cleanIsrc : $issue['symbol']
                     ), JSON_THROW_ON_ERROR));
                 }
 
@@ -650,15 +672,6 @@ class AggregatorController extends Controller
                 $map[$key]['amount'] += $normalized['amount'];
                 $total += $normalized['amount'];
             };
-
-            // Broma cache
-            if ($cache['aggregator_id'] == 2) {
-                $foundBroma = (new \yii\db\Query())
-                    ->select(['isrc', 'number'])
-                    ->from('broma')
-                    ->indexBy('number')
-                    ->column();
-            }
 
             if ($cache['file_extension'] === 'csv') {
                 $handle = fopen($path, 'r');
@@ -742,7 +755,7 @@ class AggregatorController extends Controller
 
                 throw new RuntimeException(json_encode([
                     'success' => false,
-                    'message' => 'Виявлено невалідні ISRC',
+                    'message' => 'Виявлено помилки в даних звіту',
                     'invalid_rows' => $uniqueInvalidIsrcRows,
                 ], JSON_THROW_ON_ERROR));
             }
