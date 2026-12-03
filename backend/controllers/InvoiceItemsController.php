@@ -4,6 +4,7 @@ namespace backend\controllers;
 
 use backend\helpers\InvoiceAllocationService;
 use backend\models\AggregatorReportItem;
+use backend\services\ArtistBalanceService;
 use backend\services\ArtistPayoutReportService;
 use backend\models\Artist;
 use backend\models\ArtistLogType;
@@ -20,6 +21,8 @@ use backend\widgets\DateFormat;
 use backend\widgets\Str;
 use Box\Spout\Common\Entity\Style\Color;
 use Box\Spout\Writer\Common\Creator\Style\StyleBuilder;
+use common\components\ArtistDocumentTranslator;
+use common\components\ReportFilePath;
 use common\models\Mail;
 use common\models\MailLog;
 use common\models\t;
@@ -28,10 +31,12 @@ use PhpOffice\PhpSpreadsheet\Reader\Html;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
+use PhpOffice\PhpSpreadsheet\Worksheet\Drawing;
 use Yii;
 use backend\models\InvoiceItems;
 use backend\models\InvoiceItemsSearch;
 use yii\db\Exception;
+use yii\helpers\FileHelper;
 use yii\helpers\Url;
 use yii\web\Controller;
 use yii\web\NotFoundHttpException;
@@ -47,7 +52,20 @@ use Box\Spout\Writer\Common\Creator\WriterEntityFactory;
  */
 class InvoiceItemsController extends Controller
 {
-    private static string $homePage = '/home/atpjwxlx/domains/blck.link/public_html/backend/web/';
+    private static function getHomePage(): string
+    {
+        $webRoot = rtrim(Yii::getAlias('@backend/web'), '/\\');
+
+        foreach (['xls', 'pdf'] as $directory) {
+            $path = $webRoot . DIRECTORY_SEPARATOR . $directory;
+            if (!is_dir($path)) {
+                mkdir($path, 0775, true);
+            }
+        }
+
+        return $webRoot . DIRECTORY_SEPARATOR;
+    }
+
     /**
      * {@inheritdoc}
      */
@@ -234,7 +252,7 @@ class InvoiceItemsController extends Controller
                          AND ii.`artist_id`= {$model->artist_id}"
                 )->execute();
                 
-                if (in_array($model->invoice->invoice_status_id, [2, 4]) // проведений або в процесі виплати
+                if (in_array($model->invoice->invoice_status_id, [2, 4]) // проведених або в процесі виплати
                     && in_array($model->invoice->invoice_type, [InvoiceType::$credit, InvoiceType::$costs, InvoiceType::$advance])
                 ) {
                     Artist::calculationDeposit($model->artist_id);
@@ -281,12 +299,14 @@ class InvoiceItemsController extends Controller
     public function actionPdfBalance(int $id, $redirect = true)
     {
         $model = $this->findModel($id);
+        $artistBalanceService = new ArtistBalanceService();
 
         $date = new \DateTime($model->invoice->date_pay);
         $name = Str::transliterate($model->artist->name);
-        $filename = $date->format('Y_m_d') . "_{$name}_balance_q{$model->invoice->quarter}_invoice_{$model->invoice->invoice_id}.pdf";
+        $languageCode = $model->artist->getDocumentLanguageCode();
+        $filename = $date->format('Y_m_d') . "_{$name}_balance_q{$model->invoice->quarter}_invoice_{$model->invoice->invoice_id}_{$languageCode}.pdf";
 
-        $filePath = self::$homePage . 'pdf/' . $filename;
+        $filePath = self::getHomePage() . 'pdf/' . $filename;
         clearstatcache(true, $filePath);
         if (file_exists($filePath)) {
             $this->redirect("/pdf/".$filename);
@@ -300,13 +320,12 @@ class InvoiceItemsController extends Controller
             'pdf/balance/view',
             [
                 'model' => $model,
-                'all' => Artist::getLog(
+                'all' => $artistBalanceService->getBalanceForReport(
                     $model->artist_id,
                     $model->invoice->quarter,
                     $model->invoice->year,
                     $model->invoice->currency_id,
-                    $model->invoice->currency->currency_name,
-                    $model->invoice_id
+                    $model->invoice->currency->currency_name
                 ),
                 'costs' => $vutraty,
             ]
@@ -348,7 +367,7 @@ class InvoiceItemsController extends Controller
         ]);
 
         // $pdf->filename = "Invoice_{$model->invoice_id}_artist_{$model->artist_id}.pdf";
-        $pdf->filename = self::$homePage . 'pdf/' . $filename;
+        $pdf->filename = self::getHomePage() . 'pdf/' . $filename;
         // return the pdf output as per the destination setting
         $pdf->render();
 
@@ -363,11 +382,13 @@ class InvoiceItemsController extends Controller
     public function actionExportBalance(int $id)
     {
         $model = $this->findModel($id);
+        $artistBalanceService = new ArtistBalanceService();
         $date = new \DateTime($model->invoice->date_pay);
         $name = Str::transliterate($model->artist->name);
-        $filename = $date->format('Y_m_d') . "_{$name}_balance_q{$model->invoice->quarter}_invoice_{$model->invoice->invoice_id}.xlsx";
+        $languageCode = $model->artist->getDocumentLanguageCode();
+        $filename = $date->format('Y_m_d') . "_{$name}_balance_q{$model->invoice->quarter}_invoice_{$model->invoice->invoice_id}_{$languageCode}.xlsx";
 
-        $filePath = self::$homePage . 'xls/' . $filename;
+        $filePath = self::getHomePage() . 'xls/' . $filename;
         clearstatcache(true, $filePath);
         if (file_exists($filePath)) {
             $this->redirect("/xls/".$filename);
@@ -381,13 +402,12 @@ class InvoiceItemsController extends Controller
             'pdf/balance/view',
             [
                 'model' => $model,
-                'all' => Artist::getLog(
+                'all' => $artistBalanceService->getBalanceForReport(
                     $model->artist_id,
                     $model->invoice->quarter,
                     $model->invoice->year,
                     $model->invoice->currency_id,
-                    $model->invoice->currency->currency_name,
-                    $model->invoice_id
+                    $model->invoice->currency->currency_name
                 ),
                 'costs' => $vutraty,
             ]
@@ -419,7 +439,7 @@ class InvoiceItemsController extends Controller
         return $date->format('Y_m_d') . "_{$name}.pdf";
     }
 
-    public function actionPdfAct(int $id, $redirect = true, array $invoiceItemsIds = [])
+    public function actionPdfAct(int $id, $redirect = true, array $invoiceItemsIds = [], bool $force = false)
     {
         $this->layout = 'pdf';
         $model = $this->findModel($id);
@@ -458,12 +478,16 @@ class InvoiceItemsController extends Controller
         
         $filename = $this->getActPdfName($id);
 
-		$filePath = self::$homePage . 'pdf/' . $filename;
-        clearstatcache(true, $filePath);
+		$filePath = self::getHomePage() . 'pdf/' . $filename;
+       // clearstatcache(true, $filePath);
 
-        if (file_exists($filePath) && $redirect) {
-           //$this->redirect("/pdf/".$filename);
-            header("Location: /pdf/".$filename);
+        if ($force && is_file($filePath)) {
+            @unlink($filePath);
+            clearstatcache(true, $filePath);
+        }
+
+        if (is_file($filePath) && !$force && $redirect) {
+            header('Location: /pdf/' . rawurlencode($filename));
             exit;
         }
 
@@ -540,54 +564,47 @@ class InvoiceItemsController extends Controller
     public function actionExportAct(int $id, bool $redirect = true, array $invoiceItemsIds = [])
     {
         $model = $this->findModel($id);
+        ArtistDocumentTranslator::applyLanguage($model->artist);
 
-        $invoiceItemsIds = !empty($invoiceItemsIds) ? $invoiceItemsIds : $this->getAllInvoiceItemsForArtist($model, $model->invoice->invoice_status_id);
-		$invoiceIds = $invoiceItemsIds['invoice'];
-		sort($invoiceIds);
+        $invoiceItemsIds = !empty($invoiceItemsIds)
+            ? $invoiceItemsIds
+            : $this->getAllInvoiceItemsForArtist($model, $model->invoice->invoice_status_id);
+        $invoiceIds = $invoiceItemsIds['invoice'];
+        sort($invoiceIds);
 
-        $name = Str::transliterate($model->artist->name) . "_" . implode('_', $invoiceIds);
-        $filename = "report_{$name}_q{$model->invoice->quarter}_year_{$model->invoice->year}.xlsx";
-        $filePath = self::$homePage . 'xls/' . $filename;
-        // Force fresh export each time and avoid stale file_exists/stat cache behavior.
+        $name = Str::transliterate($model->artist->name) . '_' . implode('_', $invoiceIds);
+        $languageCode = $model->artist->getDocumentLanguageCode();
+        $filename = "report_{$name}_q{$model->invoice->quarter}_year_{$model->invoice->year}_{$languageCode}.xlsx";
+        $filePath = ReportFilePath::xls($filename);
         clearstatcache(true, $filePath);
 
-        if (file_exists($filePath) === true) {
+        if (file_exists($filePath)) {
             if ($redirect === false) {
                 return $filename;
             }
-
-            header("Location: /xls/".$filename);
+            header('Location: /xls/' . $filename);
             exit;
         }
-        
-        if ($model->artist->type_id == 1) {
-            $spreadSheet = $this->generateReportInternalArtist($model, $invoiceItemsIds);
-        } else {
-            if (false/*$model->artist_id == 2227*/) {
-                $this->generateReportPartnerSpout($model, $invoiceItemsIds, $filename);
-                if ($redirect) {
-                    header("Location: /xls/".$filename);
-                    exit;
-                }
 
-                return $filename;
-            } else {
-                $spreadSheet = $this->generateReportPartner($model, $invoiceItemsIds);
+        try {
+            $model->artist->type_id == 1
+                ? $this->generateReportInternalArtist($model, $invoiceItemsIds, $filename)
+                : $this->generateReportPartner($model, $invoiceItemsIds, $filename);
+
+        } catch (\Throwable $e) {
+            Yii::$app->session->setFlash('error', $e->getMessage());
+            if ($redirect) {
+                return $this->redirect(['invoice/view', 'id' => $model->invoice_id]);
             }
+
+            throw $e;
         }
-        
-        #endregion Звіт
-
-        $writer = new Xlsx($spreadSheet);
-        $writer->setUseDiskCaching(true);
-
-        $writer->save($filePath);
 
         if ($redirect) {
-            header("Location: /xls/".$filename);
+            header('Location: /xls/' . $filename);
             exit;
         }
-        
+
         return $filename;
     }
 
@@ -596,7 +613,7 @@ class InvoiceItemsController extends Controller
         $model = $this->findModel($id);
 
         if (empty($model->artist->email)) {
-            Yii::$app->session->setFlash('error', 'У артиста відстуній email');
+            Yii::$app->session->setFlash('error', 'У артиста відстунній email');
 
             return $this->redirect(['invoice/view', 'id' => $model->invoice_id]);
         } /*else if ($model->getNotified()) {
@@ -615,37 +632,16 @@ class InvoiceItemsController extends Controller
 		
 		$invoiceIds = $invoiceItemsIds['invoice'];
 		sort($invoiceIds);
-		//$name = Str::transliterate($model->artist->name) . "_" . implode('_', $invoiceIds);
-		
-        //$date = new \DateTime($model->invoice->date_pay);
-        //$name = Str::transliterate($model->artist->name);
-
-        //$actFileName = $date->format('Y_m_d') . "_{$name}_act_q{$model->invoice->quarter}_invoice_{$model->invoice->invoice_id}.pdf";
-       /* $actFileName = $date->format('Y_m_d') . "_{$name}_act_q{$model->invoice->quarter}_invoice_{$model->invoice->invoice_id}.pdf";
-        $act = self::$homePage . 'pdf/' . $actFileName;
-
-         if (!file_exists($act)) {
-             $this->actionPdfAct($id, false);
-         }*/
-
-        //$balanceFileName = $date->format('Y_m_d') . "_{$name}_balance_q{$model->invoice->quarter}_invoice_{$model->invoice->invoice_id}.pdf";
-        //$reportFileName = "report_{$name}_q{$model->invoice->quarter}_year_{$model->invoice->year}.xlsx";
-       // $excel =  self::$homePage .  'xls/' .$reportFileName;
         
         $reportFileName = $this->actionExportAct($id, false, $invoiceItemsIds);
         
-        $excel =  self::$homePage .  'xls/' .$reportFileName;
-
-      //  if (!file_exists($excel)) {
-         //   $this->actionExportAct($id, false, $invoiceItemsIds);
-      //  }
-
+        $excel =  ReportFilePath::xls($reportFileName);
         $attach[] = [$excel, ['fileName' => $reportFileName]];
 
         $mail = new Mail([
             'from' => ['reports@blackbeatsmusic.com' => 'Black Beats Reports'],
             'to' => [$model->artist->email => $model->artist->name],
-            'subject' => "Black Beats | Royalty Report Q{$model->invoice->quarter} {$model->invoice->year}",
+            'subject' => 'Black Beats | ' . $model->artist->translateDocument('Royalty Report') . " Q{$model->invoice->quarter} {$model->invoice->year}",
             'bcc' => 'gmmkam123@gmail.com',
             'replyTo' => 'reports@blackbeatsmusic.com',
             'view' => [
@@ -665,7 +661,6 @@ class InvoiceItemsController extends Controller
             Yii::$app->session->setFlash('success', "Артисту {$model->artist->name} успішно відправлено звіт!");
         } else {
             throw new \RuntimeException("Артисту {$model->artist->name} не вдалось відправлено звіт! Зверніться до адміністратора.");
-          //  Yii::$app->session->setFlash('error', "Артисту {$model->artist->name} не вдалось відправлено звіт! Зверніться до адміністратора.");
         }
         
         $logs = $model->invoice->getInvoiceLogs(InvoiceLogType::EMAIL)->all();
@@ -681,9 +676,6 @@ class InvoiceItemsController extends Controller
         }
         
         return '<span class="glyphicon glyphicon-ok text-success" data-toggle="tooltip" data-placement="top" data-title=" ' . $titleLog. '"></span>';
-
-
-       // return $this->redirect(['invoice/view', 'id' => $model->invoice_id]);
     }
 
     public function actionApprove($id)
@@ -893,256 +885,14 @@ class InvoiceItemsController extends Controller
         throw new NotFoundHttpException(Yii::t('app', 'The requested page does not exist.'));
     }
     
-    private function generateReportInternalArtist(InvoiceItems $model, array $invoiceItemsIds = [])
+    private function generateReportInternalArtist(InvoiceItems $model, array $invoiceItemsIds = [], string $fileName = '')
     {
         $spreadSheet = new Spreadsheet();
         #region Баланс
-        $workSheet = $spreadSheet->getActiveSheet();
-        $workSheet->setTitle('Баланс');
-        $workSheet->getColumnDimension('A')->setWidth(40);
-        $workSheet->getColumnDimension('B')->setWidth(12);
-        $workSheet->getColumnDimension('C')->setWidth(12);
-        $workSheet->getColumnDimension('D')->setWidth(12);
-        $workSheet->getColumnDimension('E')->setWidth(12);
-        $workSheet->getColumnDimension('F')->setWidth(12);
-        $workSheet->getColumnDimension('G')->setWidth(12);
-        
-        $workSheet->getStyle('A1:G1')->getFont()->setBold(true);
-        $workSheet->getStyle('A1:G1')
-            ->getFill()
-            ->setFillType(Fill::FILL_SOLID)
-            ->getStartColor()
-            ->setARGB('BFBFBF');;
-        $workSheet->getStyle('A3:G3')->getFont()->setBold(true);
-        $workSheet->getStyle('A14:G14')->getFont()->setBold(true);
-        $workSheet->getStyle('A3:G3')
-            ->getFill()
-            ->setFillType(Fill::FILL_SOLID)
-            ->getStartColor()
-            ->setRGB('BFBFBF');
-        $workSheet->getStyle("A3:G3")
-            ->getBorders()
-            ->getOutline()
-            ->setBorderStyle(Border::BORDER_THIN)
-            ->getColor()
-            ->setRGB('000000'); // чорний
-        $workSheet->getStyle("A3:G3")
-            ->getBorders()
-            ->getInside()
-            ->setBorderStyle(Border::BORDER_THIN)
-            ->getColor()
-            ->setRGB('A5A5A5'); // сірий
-        $workSheet->getStyle("A14:G14")
-            ->getBorders()
-            ->getOutline()
-            ->setBorderStyle(Border::BORDER_THIN)
-            ->getColor()
-            ->setRGB('000000'); // чорний
-        
-        $workSheet->getStyle("A3:G14")
-            ->getBorders()
-            ->getOutline()
-            ->setBorderStyle(Border::BORDER_THIN)
-            ->getColor()
-            ->setRGB('000000'); // чорний
-        
-        $tempData = [];
-        $tempData[0] = ['Звіт за ' . $model->invoice->quarter . ' кв. ' . $model->invoice->year . ', ' . $model->artist->name];  // 1
-        $workSheet->getStyle("A1:G1")
-            ->getBorders()
-            ->getBottom()
-            ->setBorderStyle(Border::BORDER_THIN)
-            ->getColor()
-            ->setRGB('000000'); // чорний
-        
-        $tempData[1] = []; // 2
-        $tempData[2] = [ // 3
-            0 => 'Фінансовий звіт',
-            1 => 'Сума',
-            2 => 'Валюта',
-            3 => 'Сума',
-            4 => 'Валюта',
-            5 => 'Сума',
-            6 => 'Валюта',
-        ];
-        
-        $i = 3;
-        
-         $sum = ['USD'=>0, 'EUR'=>0, 'UAH'=>0];//['USD'=>0, 'EUR'=>0, 'UAH'=>0];
-         // $sum2 = ['USD'=>0, 'EUR'=>0, 'UAH'=>0];
-        // $costs = [];
-        $balance = [];
-        //$sum = [];
-        $curs = [
-            'EUR' => 1,
-            'UAH' => 1,
-            'USD' => 1,
-        ];
-        
-        foreach ($invoiceItemsIds['items'] as $id) {
-            $_model = ($id == $model->id) ? $model : $this->findModel($id);
-            $curs[$_model->invoice->currency->currency_name] = $_model->invoice->exchange;
-            $sum[$_model->invoice->currency->currency_name] = round(($_model->amount < 0 ? $_model->amount * -1 : $_model->amount), 2);
-            
-            $balance[$_model->invoice->currency_id] = Artist::getLog(
-                $_model->artist_id,
-                $_model->invoice->quarter,
-                $_model->invoice->year,
-                $_model->invoice->currency_id,
-                $_model->invoice->currency->currency_name,
-                $_model->invoice_id
-            );
-        }
-
-        $balanceKeys = array_keys($balance);
-
-        $diff = array_diff([1, 2, 3], $balanceKeys);
-        if ($diff) {
-            foreach ($diff as $item) {
-                $balance[$item] = Artist::getLog(
-                    $model->artist_id,
-                    $model->invoice->quarter,
-                    $model->invoice->year,
-                    $item,
-                    ($item == 1 ? 'EUR' : ($item == 2 ? 'UAH' : 'USD')),
-                );
-            }
-        }
-        
-        $cur = 1;
-        
-        if (!isset($balance[1])) {
-            if (isset($balance[2])) {
-                $cur = 2;
-            } else {
-                $cur = 3;
-            }
-        }
-        foreach ($balance[$cur] as $key => $item) { // 1 - EURO
-            $tempData[$i] = [
-                0 => strip_tags($item['name']),
-                1 => number_format($balance[1][$key]['value'] ?? 0, 2, '.', ''),
-                2 => $balance[1][$key]['currency_name'] ?? 'EUR',
-                3 => number_format($balance[3][$key]['value'] ?? 0, 2, '.', ''),
-                4 => $balance[3][$key]['currency_name'] ?? 'USD',
-                5 => number_format($balance[2][$key]['value'] ?? 0, 2, '.', ''),
-                6 => $balance[2][$key]['currency_name'] ?? 'UAH',
-            ];
-            $i++; // 15
-        }
-        $income = $model->artist->getIncome($model->invoice->quarter, $model->invoice->year, $model->invoice->invoice_id);
-        $costs = $model->artist->getCosts($model->invoice->quarter, $model->invoice->year);
-        $nextQuarter = DateFormat::getNextQuarterYear($model->invoice->quarter, $model->invoice->year);
-        $costs_next = $model->artist->getCosts($nextQuarter['quarter'], $nextQuarter['year']);
-
-        if (count($income) + count($costs) + count($costs_next) > 0) {
-            $i++;
-            $tempData[$i] = []; // 15
-            $i++; // 16
-            $tempData[$i] = [// 16
-                0 => 'Перелік фінансових операцій',
-            ];
-            $workSheet->getStyle('A' . $i)->getFont()->setBold(true);
-            
-            $i++; // 17
-            
-            $tempData[$i] = [
-                0 => 'Назва',
-                1 => 'Тип',
-                2 => 'Сума',
-                3 => 'Валюта',
-                4 => 'Квартал',
-                5 => 'Дата',
-            ];
-            
-            $workSheet->getStyle("A$i:F$i")->getFont()->setBold(true);
-            $workSheet->getStyle("A$i:F$i")->getFill()
-                ->setFillType(Fill::FILL_SOLID)
-                ->getStartColor()
-                ->setRGB('BFBFBF');
-            $workSheet->getStyle("A$i:F$i")
-                ->getBorders()
-                ->getInside()
-                ->setBorderStyle(Border::BORDER_THIN)
-                ->getColor()
-                ->setRGB('A5A5A5'); // чорний
-            
-            $workSheet->getStyle("A$i:F$i")
-                ->getBorders()
-                ->getOutline()
-                ->setBorderStyle(Border::BORDER_THIN)
-                ->getColor()
-                ->setRGB('000000'); // чорний
-            
-            $workSheet->getStyle("A$i:F" . ($i + count($income) + count($costs) + count($costs_next)))
-                ->getBorders()
-                ->getOutline()
-                ->setBorderStyle(Border::BORDER_THIN)
-                ->getColor()
-                ->setRGB('000000'); // чорний
-            $i++; // 18
-            // доп. доходи
-            foreach ($income as $item) {
-                $tempData[$i] = [
-                    0 => $item['description'],
-                    1 => $item['invoice_type_name'] == 'Баланс' ? 'Нарахування' : $item['invoice_type_name'],
-                    2 => number_format($item['amount'], 2, '.', ''),
-                    3 => $item['currency_name'],
-                    4 => $model->invoice->quarter . ' кв.',
-                    5 => $item['date_item'],
-                ];
-                $i++;
-            }
-            // витрати
-            foreach ($costs as $item) {
-                $tempData[$i] = [
-                    0 => $item['description'],
-                    1 => $item['invoice_type_name'],
-                    2 => number_format($item['amount'], 2, '.', ''),
-                    3 => $item['currency_name'],
-                    4 => $model->invoice->quarter . ' кв.',
-                    5 => $item['date_item'],
-                ];
-                $i++;
-            }
-            // витрати за майбутній квартал
-            foreach ($costs_next as $item) {
-                $tempData[$i] = [
-                    0 => $item['description'],
-                    1 => $item['invoice_type_name'],
-                    2 => number_format($item['amount'], 2, '.', ''),
-                    3 => $item['currency_name'],
-                    4 => $nextQuarter['quarter'] . ' кв.',
-                    5 => $item['date_item'],
-                ];
-                $i++;
-            }
-        }
-        
-        // зберегти баланс на першому аркуші
-        $workSheet->fromArray($tempData);
-        
-        $workSheet->setCellValue('I3', 'Валюта');
-        $workSheet->setCellValue('J3', 'Сума');
-        $workSheet->setCellValue('K3', 'Курс');
-        $workSheet->getStyle('I3')->getFont()->setBold(true);
-        $workSheet->getStyle('J3')->getFont()->setBold(true);
-        $workSheet->getStyle('K3')->getFont()->setBold(true);
-        $x = 4;
-        
-        foreach ($sum as $currency => $value) {
-            if ($value > 0) {
-                $workSheet->setCellValue('I' . $x, $currency);
-                $workSheet->setCellValue('J' . $x, number_format($value, 4, '.', ''));
-                
-                if (isset($curs[$currency]) && $curs[$currency] != 1) {
-                    $workSheet->setCellValue('K' . $x, number_format($curs[$currency], 4, '.', ''));
-                }
-                $x++;
-            }
-        }
-        
-        $workSheet->setSelectedCell('A1');
+        $balanceMeta = $this->buildBalanceSheet($spreadSheet, $model, $invoiceItemsIds);
+        $sum2 = $balanceMeta['sum'];
+        $curs = $balanceMeta['curs'];
+        $diff = $balanceMeta['diff'];
         #endregion Баланс
         
         #region Звіт
@@ -1151,32 +901,42 @@ class InvoiceItemsController extends Controller
         foreach ($invoiceItemsIds['items'] as $id) {
             $_model = ($id == $model->id) ? $model : $this->findModel($id);
             $tracks = $this->getReportData($_model->invoice_id, $_model->artist_id);
-            $curs[$_model->invoice->currency->currency_name] = $_model->invoice->exchange;
-            
+            $currencyName = $_model->invoice->currency->currency_name;
+            $curs[$currencyName] = $_model->invoice->exchange;
+            $sum2[$currencyName] = $sum2[$currencyName] ?? 0.0;
+
             if (!empty($tracks)) {
-                $data = array_merge($data, $tracks);
-                $sum2[$_model->invoice->currency->currency_name] = round(array_sum(array_column($tracks, 'amount_2')), 2);
+                foreach ($tracks as $trackRow) {
+                    $data[] = $trackRow;
+                }
+                $sum2[$currencyName] = round(array_sum(array_column($tracks, 'amount_2')), 2);
             }
 
             $feats = $this->getReportDataFeat($_model->invoice_id, $_model->artist_id);
             
             if (!empty($feats)) {
-                $sum2[$_model->invoice->currency->currency_name] += round(array_sum(array_column($feats, 'amount_2')), 2);
-                $data = array_merge($data, $feats);
+                $sum2[$currencyName] += round(array_sum(array_column($feats, 'amount_2')), 2);
+                foreach ($feats as $featRow) {
+                    $data[] = $featRow;
+                }
             }
 
             // 2 аркуш
             $tracks = $this->getReportData($_model->invoice_id, $_model->artist_id, true);
 
             if (!empty($tracks)) {
-                $data2 = array_merge($data2, $tracks);
+                foreach ($tracks as $trackRow) {
+                    $data2[] = $trackRow;
+                }
             }
             
             $feats = $this->getReportDataFeat($_model->invoice_id, $_model->artist_id, true);
 
             if (!empty($feats)) {
                 //$sum2[$_model->invoice->currency->currency_name] += round(array_sum(array_column($feats, 'amount_2')), 2);
-                $data2 = array_merge($data2, $feats);
+                foreach ($feats as $featRow) {
+                    $data2[] = $featRow;
+                }
             }
 
         }
@@ -1185,7 +945,9 @@ class InvoiceItemsController extends Controller
             foreach ($diff as $currency_id) {
                 $tracks = $this->getReportDataNoPay($model->artist_id, $model->invoice->quarter, $model->invoice->year, $currency_id);
                 if (!empty($tracks)) {
-                    $data = array_merge($data, $tracks);
+                    foreach ($tracks as $trackRow) {
+                        $data[] = $trackRow;
+                    }
                     $sum2[($currency_id == 1 ? 'EUR' : ($currency_id == 2 ? 'UAH' : 'USD'))] = round(array_sum(array_column($tracks, 'amount_2')), 2);
                 }
 
@@ -1193,7 +955,9 @@ class InvoiceItemsController extends Controller
                 $tracks = $this->getReportDataNoPay($model->artist_id, $model->invoice->quarter, $model->invoice->year, $currency_id, true);
 
                 if (!empty($tracks)) {
-                    $data2 = array_merge($data2, $tracks);
+                    foreach ($tracks as $trackRow) {
+                        $data2[] = $trackRow;
+                    }
                 }
             }
         }
@@ -1202,14 +966,14 @@ class InvoiceItemsController extends Controller
             $spreadSheet->createSheet();
             $spreadSheet->setActiveSheetIndex(1);
             $workSheet = $spreadSheet->getActiveSheet();
-            $workSheet->setTitle('Звіт по трекам');
-            
+            $workSheet->setTitle($model->artist->translateDocument('Звіт по трекам'));
+
             $workSheet->getStyle('A1:I1')
                 ->getAlignment()
                 ->setWrapText(true)
                 ->setHorizontal(Alignment::HORIZONTAL_CENTER)
                 ->setVertical(Alignment::HORIZONTAL_CENTER);
-            
+
             $workSheet->getStyle("A1:I1")->getFill()
                 ->setFillType(Fill::FILL_SOLID)
                 ->getStartColor()
@@ -1226,7 +990,7 @@ class InvoiceItemsController extends Controller
                 ->setBorderStyle(Border::BORDER_THIN)
                 ->getColor()
                 ->setRGB('000000'); // чорний
-            
+
             $workSheet->getStyle("A1:I" . (count($data2) + 1))
                 ->getBorders()
                 ->getOutline()
@@ -1243,23 +1007,23 @@ class InvoiceItemsController extends Controller
             $workSheet->getColumnDimension('H')->setWidth(12);
             $workSheet->getColumnDimension('I')->setWidth(12);
             $workSheet->getStyle('A1:I1')->getFont()->setBold(true);
-            
-            $tempData = []; // порожній ряд
-            $tempData[] = [
-                '№',
-                'Виконавець',
-                'Назва твору',
-                'Кіл-ть використань',
-                'Частка авторських (суміжних) прав, %',
-                'Загальна сума отриманої винагороди видавцем',
-                'Ставка винагороди правовласника за авторські та суміжні права, %',
-                'Сума Роялті',
-                'Валюта',
-            ];
-            
+
+            $workSheet->fromArray([[
+                $model->artist->translateDocument('№'),
+                $model->artist->translateDocument('Виконавець'),
+                $model->artist->translateDocument('Назва твору'),
+                $model->artist->translateDocument('Кіл-ть використань'),
+                $model->artist->translateDocument('Частка авторських (суміжних) прав, %'),
+                $model->artist->translateDocument('Загальна сума отриманої винагороди видавцем'),
+                $model->artist->translateDocument('Ставка винагороди правовласника за авторські та суміжні права, %'),
+                $model->artist->translateDocument('Сума Роялті'),
+                $model->artist->translateDocument('Валюта'),
+            ]]);
+
             $i = 1;
+            $sheetRow = 2;
             foreach ($data2 as $item) {
-                $tempData[] = [
+                $workSheet->fromArray([[
                     $i,
                     $item['artist_name'],
                     rtrim($item['track_name'], '12'),
@@ -1269,23 +1033,22 @@ class InvoiceItemsController extends Controller
                     $item['percentage_label'],
                     $item['amount_2'],
                     $item['currency_name'],
-                ];
+                ]], null, 'A' . $sheetRow);
                 $i++;
+                $sheetRow++;
             }
-            
-            $workSheet->fromArray($tempData);
         }
         
         if (!empty($data)) {
             $spreadSheet->createSheet();
             $spreadSheet->setActiveSheetIndex(2);
             $workSheet = $spreadSheet->getActiveSheet();
-            $workSheet->setTitle('Розгорнутий звіт');
-            
+            $workSheet->setTitle($model->artist->translateDocument('Розгорнутий звіт'));
+
             $workSheet->getStyle('A1:N1')->getAlignment()->setWrapText(true)
                 ->setHorizontal(Alignment::HORIZONTAL_CENTER)
                 ->setVertical(Alignment::HORIZONTAL_CENTER);
-            
+
             $workSheet->getStyle("A1:N1")->getFill()
                 ->setFillType(Fill::FILL_SOLID)
                 ->getStartColor()
@@ -1302,14 +1065,14 @@ class InvoiceItemsController extends Controller
                 ->setBorderStyle(Border::BORDER_THIN)
                 ->getColor()
                 ->setRGB('000000'); // чорний
-            
+
             $workSheet->getStyle("A1:N" . (count($data) + 1))
                 ->getBorders()
                 ->getOutline()
                 ->setBorderStyle(Border::BORDER_THIN)
                 ->getColor()
                 ->setRGB('000000'); // чорний
-            
+
             $workSheet->getColumnDimension('A')->setWidth(6);
             $workSheet->getColumnDimension('B')->setWidth(12);
             $workSheet->getColumnDimension('C')->setWidth(12);
@@ -1326,28 +1089,28 @@ class InvoiceItemsController extends Controller
             $workSheet->getColumnDimension('N')->setWidth(15);
             $workSheet->getStyle('A1:N1')->getFont()->setBold(true);
             $workSheet->getRowDimension('1')->setRowHeight(100);
-            
-            $tempData = [];
-            $tempData[] = [
-                '№',
-                'Виконавець',
-                'Назва Твору',
-                'Кіл-ть Використань',
-                'Частка авторських (суміжних) прав, %',
-                'Загальна сума отриманої Винагороди Видавцем',
-                'Ставка Винагороди Правовласника за авторські та суміжні права, %',
-                'Сума Роялті правовласника',
-                'Валюта',
-                'Вид прав',
-                'Тип використання',
-                'Тип та/або ресурс використання',
-                'Країна',
-                'Період використання Об\'єкта',
-            ];
-            
+
+            $workSheet->fromArray([[
+                $model->artist->translateDocument('№'),
+                $model->artist->translateDocument('Виконавець'),
+                $model->artist->translateDocument('Назва Твору'),
+                $model->artist->translateDocument('Кіл-ть Використань'),
+                $model->artist->translateDocument('Частка авторських (суміжних) прав, %'),
+                $model->artist->translateDocument('Загальна сума отриманої Винагороди Видавцем'),
+                $model->artist->translateDocument('Ставка Винагороди Правовласника за авторські та суміжні права, %'),
+                $model->artist->translateDocument('Сума Роялті правовласника'),
+                $model->artist->translateDocument('Валюта'),
+                $model->artist->translateDocument('Вид прав'),
+                $model->artist->translateDocument('Тип використання'),
+                $model->artist->translateDocument('Тип та/або ресурс використання'),
+                $model->artist->translateDocument('Країна'),
+                $model->artist->translateDocument('Період використання Об\'єкта'),
+            ]]);
+
             $i = 1;
+            $sheetRow = 2;
             foreach ($data as $item) {
-                $tempData[] = [
+                $workSheet->fromArray([[
                     $i,
                     $item['artist_name'],
                     rtrim($item['track_name'], '1'),
@@ -1357,197 +1120,406 @@ class InvoiceItemsController extends Controller
                     $item['percentage_label'],
                     $item['amount_2'],
                     $item['currency_name'],
-                    $item['prav1'],
-                    $item['prav2'],
+                    $model->artist->translateDocument($item['prav1']),
+                    $model->artist->translateDocument($item['prav2']),
                     $item['platform'],
                     $item['country'],
-                    DateFormat::datumUah2($item['date_report'] ?? 'now'),
-                ];
+                    DateFormat::datumUah2($item['date_report'] ?? 'now', $model->artist->lang_id),
+                ]], null, 'A' . $sheetRow);
                 $i++;
+                $sheetRow++;
             }
-            $workSheet->fromArray($tempData);
-            
-            // перевірка чи суми співпадають
-            /*$error_sum = [];
-            
-            foreach ($sum as $key => $item) {
-                if (round($item) != round($sum2[$key])) {
-                    $error_sum[$key] = [
-                        'invoice' => round($item, 2),
-                        'report' => round($sum2[$key], 2)
-                    ];
-                }
-            }
-            if (!empty($error_sum)) {
-                Yii::$app->session->setFlash('error', ['message' => 'Суми в інвойсі і в звіті не співпадають.', $error_sum]);
-                return $this->redirect(['invoice/view', 'id' => $model->invoice_id, 'InvoiceItemsSearch'=>['artist_id' => $model->artist_id]]);
-            }*/
-            
-            /*
-            $q = $j+2;
-            $workSheet->setCellValue('A' . $q, 'Сума Роялті правовласника:');
-            $workSheet->getStyle('A'. $q)->getFont()->setBold(true);
-            $workSheet->mergeCells("A{$q}:C{$q}");
-            
-            foreach ($sum2 as $key => $item) {
-                 if(empty($item)) {
-                     continue;
-                 }
-                $temp = ++$q;
-                $workSheet->setCellValue('A' . $temp, $key);
-                $workSheet->setCellValue('B' . $temp, round($item, 2));
-                $workSheet->getStyle('A'. $temp)->getFont()->setBold(true);
-                $workSheet->getStyle('B'. $temp)->getFont()->setBold(true);
-            }*/
-            
+
             // переключитись на 1 аркуш
             $spreadSheet->setActiveSheetIndex(0);
         }
-        
-        return $spreadSheet;
+
+        $writer = new Xlsx($spreadSheet);
+        $cacheDir = Yii::getAlias('@backend/runtime/phpss-cache');
+        FileHelper::createDirectory($cacheDir);
+        $writer->setUseDiskCaching(true, $cacheDir);
+        $writer->setPreCalculateFormulas(false);
+        $writer->save(ReportFilePath::xls($fileName));
+        $spreadSheet->disconnectWorksheets();
+        unset($writer, $spreadSheet);
+        gc_collect_cycles();
+
+        return ReportFilePath::xls($fileName);
     }
 
-    private function generateReportPartnerSpout(InvoiceItems $model, array $invoiceItemsIds = [], string $filename = '')
+    /**
+     * @param InvoiceItems $model
+     * @param array $invoiceItemsIds
+     * @param string $fileName
+     * @return string
+     * @throws \Box\Spout\Common\Exception\IOException
+     * @throws \Box\Spout\Writer\Exception\WriterNotOpenedException
+     * Streaming XLSX export for partner reports over 100,000 rows.
+     * It writes rows directly to disk and preserves the same three-sheet data layout
+     * as generateReportPartner(), without PhpSpreadsheet formatting/materialization.
+     */
+    private function generateReportPartnerSpout(InvoiceItems $model, array $invoiceItemsIds = [], string $fileName = '', $reader = null): string
     {
-        $filePath = self::$homePage . 'xls/' .$filename;
+        $filePath = ReportFilePath::xls($fileName);
 
         $writer = WriterEntityFactory::createXLSXWriter();
         $writer->openToFile($filePath);
 
-        // ======================
-        // ✅ Sheet 1: Детальний звіт
-        // ======================
-
-        $headers = [
-            '№', 'Виконавець', 'Назва Твору', 'Кіл-ть Використань',
-            'Частка %', 'Сума', 'Ставка %',
-            'Роялті', 'Валюта', 'Тип прав',
-            'Тип використання', 'Платформа',
-            'Країна', 'Період'
-        ];
-
-// ✅ стиль header
         $headerStyle = (new StyleBuilder())
             ->setFontBold()
             ->setFontSize(12)
-            //->setBorder(\Box\Spout\Common\Entity\Style\Border::)
-            //->setFontColor(Color::WHITE)
-            //->setBackgroundColor(Color::rgb(0, 102, 204))
+            ->setBackgroundColor(Color::rgb(217, 217, 217))
             ->build();
 
+        // Sheet 1: Balance, with exactly the same balance rows and currency columns.
+        $writer->getCurrentSheet()->setName($model->artist->translateDocument('Баланс'));
+        $writer->addRow(WriterEntityFactory::createRowFromArray([
+            $model->artist->translateDocument('Звіт за ') . $model->invoice->quarter
+            . $model->artist->translateDocument(' кв. ') . $model->invoice->year
+            . ', ' . $model->artist->name,
+        ], $headerStyle));
 
-        $writer->addRow(
-            WriterEntityFactory::createRowFromArray($headers, $headerStyle)
-        );
+        $artistBalanceService = new ArtistBalanceService();
+        $balance = [];
+        //$sum = ['USD' => 0, 'EUR' => 0, 'UAH' => 0];
+        $curs = ['EUR' => 1, 'UAH' => 1, 'USD' => 1];
 
-        $invoices = Invoice::find()
-            ->where(['in', 'invoice_id', $invoiceItemsIds['invoice']])
-            ->indexBy('invoice_id')
-            ->all();
+        $invoiceIdsForBalance = !empty($invoiceItemsIds['invoice'])
+            ? array_unique(array_map('intval', $invoiceItemsIds['invoice']))
+            : [$model->invoice_id];
+        foreach ($invoiceIdsForBalance as $invoiceId) {
+            $invoiceModel = ((int)$invoiceId === (int)$model->invoice_id)
+                ? $model->invoice
+                : Invoice::findOne((int)$invoiceId);
+            if ($invoiceModel === null || $invoiceModel->currency === null) {
+                continue;
+            }
 
+            $currencyName = $invoiceModel->currency->currency_name;
+            $curs[$currencyName] = (float)$invoiceModel->exchange;
+        }
+
+        $itemsForBalance = !empty($invoiceItemsIds['items'])
+            ? $invoiceItemsIds['items']
+            : [$model->id];
+        foreach ($itemsForBalance as $id) {
+            $_model = ((int)$id === (int)$model->id) ? $model : $this->findModel((int)$id);
+            $currencyName = $_model->invoice->currency->currency_name;
+            $curs[$currencyName] = (float)$_model->invoice->exchange;
+
+            $balance[$_model->invoice->currency_id] = $artistBalanceService->getBalanceForReport(
+                $_model->artist_id,
+                $_model->invoice->quarter,
+                $_model->invoice->year,
+                $_model->invoice->currency_id,
+                $currencyName
+            );
+        }
+
+        $diff = array_diff([Currency::EUR, Currency::UAH, Currency::USD], array_keys($balance));
+        foreach ($diff as $currencyId) {
+            $currencyName = $currencyId == Currency::EUR
+                ? 'EUR'
+                : ($currencyId == Currency::UAH ? 'UAH' : 'USD');
+            $balance[$currencyId] = $artistBalanceService->getBalanceForReport(
+                $model->artist_id,
+                $model->invoice->quarter,
+                $model->invoice->year,
+                $currencyId,
+                $currencyName
+            );
+        }
+
+        $sum = [];
+        if ($balance[Currency::EUR][11]['value'] > 1) {
+            $sum['EUR'] = round(abs((float)($balance[Currency::EUR][11]['value'] ?? 0)), 2);
+        }
+
+        if ($balance[Currency::USD][11]['value'] > 1) {
+            $sum['USD'] = round(abs((float)($balance[Currency::USD][11]['value'] ?? 0)), 2);
+        }
+
+        if ($balance[Currency::UAH][11]['value'] > 1) {
+            $sum['UAH'] = round(abs((float)($balance[Currency::UAH][11]['value'] ?? 0)), 2);
+        }
+
+        $writer->addRow(WriterEntityFactory::createRowFromArray([
+            $model->artist->translateDocument('Фінансовий звіт'),
+            $model->artist->translateDocument('Сума'),
+            $model->artist->translateDocument('Валюта'),
+            $model->artist->translateDocument('Сума'),
+            $model->artist->translateDocument('Валюта'),
+            $model->artist->translateDocument('Сума'),
+            $model->artist->translateDocument('Валюта'),
+        ], $headerStyle));
+
+        $cur = isset($balance[Currency::EUR])
+            ? Currency::EUR
+            : (isset($balance[Currency::UAH]) ? Currency::UAH : Currency::USD);
+
+        foreach ($balance[$cur] as $key => $item) {
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                strip_tags((string)$item['name']),
+                (float)$balance[Currency::EUR][$key]['value'] ?? 0,
+                $balance[Currency::EUR][$key]['currency_name'] ?? 'EUR',
+                (float)$balance[Currency::USD][$key]['value'] ?? 0,
+                $balance[Currency::USD][$key]['currency_name'] ?? 'USD',
+                (float)$balance[Currency::UAH][$key]['value'] ?? 0,
+                $balance[Currency::UAH][$key]['currency_name'] ?? 'UAH',
+            ]));
+        }
+
+        if (!empty($sum)) {
+            $writer->addRow(WriterEntityFactory::createRowFromArray([]));
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                $model->artist->translateDocument('Валюта'),
+                $model->artist->translateDocument('Сума'),
+                $model->artist->translateDocument('Курс')
+            ], $headerStyle));
+
+            foreach ($sum as $currencyName => $value) {
+                if ($value > 0) {
+                    $writer->addRow(WriterEntityFactory::createRowFromArray([
+                        $currencyName,
+                        (float)$value,
+                        (float)$curs[$currencyName],
+                    ]));
+                }
+            }
+        }
+
+        // Fetch income and costs for the current and next quarter
+        $income = $model->artist->getIncome($model->invoice->quarter, $model->invoice->year, $model->invoice->invoice_id);
+        // Fetch costs for the current quarter and the next quarter
+        $costs = $model->artist->getCosts($model->invoice->quarter, $model->invoice->year, null, true);
+        // Fetch costs for the next quarter
+        $nextQuarter = DateFormat::getNextQuarterYear($model->invoice->quarter, $model->invoice->year);
+        // Fetch costs for the next quarter
+        $costsNext = $model->artist->getCosts($nextQuarter['quarter'], $nextQuarter['year']);
+
+        if (count($income) + count($costs) + count($costsNext) > 0) {
+            $writer->addRow(WriterEntityFactory::createRowFromArray([]));
+
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                $model->artist->translateDocument('Перелік фінансовиих операцій'),
+            ]));
+
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                0 => $model->artist->translateDocument('Назва'),
+                1 => $model->artist->translateDocument('Тип'),
+                2 => $model->artist->translateDocument('Сума'),
+                3 => $model->artist->translateDocument('Валюта'),
+                4 => $model->artist->translateDocument('Квартал'),
+                5 => $model->artist->translateDocument('Дата'),
+            ], $headerStyle));
+
+            foreach ($income as $item) {
+                $writer->addRow(WriterEntityFactory::createRowFromArray([
+                    0 => $item['description'],
+                    1 => $item['invoice_type_name'] == 'Баланс' ? $model->artist->translateDocument('Нарахування') : $item['invoice_type_name'],
+                    2 => number_format($item['amount'], 2, '.', ''),
+                    3 => $item['currency_name'],
+                    4 => $model->invoice->quarter . $model->artist->translateDocument(' кв.'),
+                    5 => $item['date_item'],
+                ]));
+            }
+
+            foreach ($costs as $item) {
+                $writer->addRow(WriterEntityFactory::createRowFromArray([
+                    0 => $item['description'],
+                    1 => $item['invoice_type_name'],
+                    2 => number_format($item['amount'], 2, '.', ''),
+                    3 => $item['currency_name'],
+                    4 => $model->invoice->quarter . $model->artist->translateDocument(' кв.'),
+                    5 => $item['date_item'],
+                ]));
+            }
+
+            foreach ($costsNext as $item) {
+                $writer->addRow(WriterEntityFactory::createRowFromArray([
+                    0 => $item['description'],
+                    1 => $item['invoice_type_name'],
+                    2 => number_format($item['amount'], 2, '.', ''),
+                    3 => $item['currency_name'],
+                    4 => $nextQuarter['quarter'] . $model->artist->translateDocument(' кв.'),
+                    5 => $item['date_item'],
+                ]));
+            }
+        }
+
+        // Sheet 2: exact 14-column detailed track report.
+        $writer->addNewSheetAndMakeItCurrent();
+        $writer->getCurrentSheet()->setName($model->artist->translateDocument('Звіт по трекам'));
+
+        $headers = [
+            $model->artist->translateDocument('№'),
+            $model->artist->translateDocument('Виконавець'),
+            $model->artist->translateDocument('Назва Твору'),
+            $model->artist->translateDocument('Кіл-ть Використань'),
+            $model->artist->translateDocument('Частка авторських (суміжних) прав, %'),
+            $model->artist->translateDocument('Загальна сума отриманої Винагороди Видавцем'),
+            $model->artist->translateDocument('Ставка Винагороди Правовласника за авторські та суміжні права, %'),
+            $model->artist->translateDocument('Сума Роялті правовласника'),
+            $model->artist->translateDocument('Валюта'),
+            $model->artist->translateDocument('Вид прав'),
+            $model->artist->translateDocument('Тип використання'),
+            $model->artist->translateDocument('Тип та/або ресурс використання'),
+            $model->artist->translateDocument('Країна'),
+            $model->artist->translateDocument('Період використання Об\'єкта'),
+        ];
+        $writer->addRow(WriterEntityFactory::createRowFromArray($headers, $headerStyle));
+
+        $sum = [];
+        $artistSums = [];
+        $foundCurrencyIds = [];
+        $rowNumber = 1;
+
+        $addDetailRow = function (array $item) use (
+            $writer,
+            $model,
+            &$rowNumber,
+            &$sum,
+            &$artistSums,
+            &$foundCurrencyIds
+        ): void {
+            $currencyName = (string)($item['currency_name'] ?? '');
+            $amount2 = (float)($item['amount_2'] ?? 0);
+
+            $sum[$currencyName] = ($sum[$currencyName] ?? 0.0) + $amount2;
+            if (isset($item['currency_id'])) {
+                $foundCurrencyIds[(int)$item['currency_id']] = true;
+            }
+
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                $rowNumber++,
+                $item['artist_name'],
+                rtrim($item['track_name'], '1'),
+                (int)$item['count'],
+                (int)$item['percentage'],
+                (float)$item['amount'],
+                (int)$item['percentage_label'],
+                (float)$item['amount_2'],
+                $currencyName,
+                $model->artist->translateDocument((string)$item['prav1']),
+                $model->artist->translateDocument((string)$item['prav2']),
+                (string)$item['platform'],
+                $item['country'],
+                DateFormat::datumUah2($item['date_report'], $model->artist->lang_id),
+            ]));
+
+            $key = $item['artist_name'] . '|' . $currencyName;
+            $artistSums[$key] = $artistSums[$key] ?? [
+                'artist_name' => $item['artist_name'],
+                'amount' => 0.0,
+                'currency_name' => $currencyName,
+            ];
+            $artistSums[$key]['amount'] += $amount2;
+        };
+
+        $reader = is_null($reader) ? $this->getReportDataXlsSpout($invoiceItemsIds['invoice'], $model->artist_id) : $reader;
+
+        while ($item = $reader->read()) {
+            $addDetailRow($item);
+        }
+
+        $excludeCurrencyIds = array_keys($foundCurrencyIds);
+        if (count($excludeCurrencyIds) < 3) {
+            $reader = $this->getReportDataXlsSpoutNoPay(
+                $model->artist_id,
+                $model->invoice->quarter,
+                $model->invoice->year,
+                $excludeCurrencyIds
+            );
+            while ($item = $reader->read()) {
+                $addDetailRow($item);
+            }
+        }
+
+        if (!empty($sum)) {
+            // Totals block matching generateReportPartner layout.
+            $writer->addRow(WriterEntityFactory::createRowFromArray([]));
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                $model->artist->translateDocument('Всього:'),
+            ], $headerStyle));
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                $model->artist->translateDocument('Валюта'),
+                $model->artist->translateDocument('Сума'),
+            ], $headerStyle));
+
+            foreach ($sum as $currencyName => $amount) {
+                if (!empty($amount)) {
+                    $writer->addRow(WriterEntityFactory::createRowFromArray([
+                        $currencyName,
+                        round($amount, 4),
+                    ]));
+                }
+            }
+        }
+
+        // Sheet 3: exactly the three artist-summary columns.
+        $writer->addNewSheetAndMakeItCurrent();
+        $writer->getCurrentSheet()->setName($model->artist->translateDocument('Звіт по артистам'));
+        $writer->addRow(WriterEntityFactory::createRowFromArray([
+            $model->artist->translateDocument('Виконавець'),
+            $model->artist->translateDocument('Сума Роялті'),
+            $model->artist->translateDocument('Валюта'),
+        ], $headerStyle));
+
+        foreach ($artistSums as $artistSum) {
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                $artistSum['artist_name'],
+                $artistSum['amount'],
+                $artistSum['currency_name'],
+            ]));
+        }
+
+        if (!empty($sum)) {
+            // Totals block matching generateReportPartner layout.
+            $writer->addRow(WriterEntityFactory::createRowFromArray([]));
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                $model->artist->translateDocument('Всього:'),
+            ], $headerStyle));
+            $writer->addRow(WriterEntityFactory::createRowFromArray([
+                $model->artist->translateDocument('Валюта'),
+                $model->artist->translateDocument('Сума'),
+            ], $headerStyle));
+
+            foreach ($sum as $currencyName => $amount) {
+                if (!empty($amount)) {
+                    $writer->addRow(WriterEntityFactory::createRowFromArray([
+                        $currencyName,
+                        round($amount, 4),
+                    ]));
+                }
+            }
+        }
+
+        $writer->close();
+
+        return $filePath;
+    }
+    private function generateReportPartner(InvoiceItems $model, array $invoiceItemsIds = [], string $fileName = '')
+    {
         $reader = $this->getReportDataXlsSpout(
             $invoiceItemsIds['invoice'],
             $model->artist_id
         );
 
-        $i = 1;
-        $sum = [];
-        $artistSums = [];
-
-        while ($item = $reader->read()) {
-
-            // ✅ пишемо рядок одразу
-            $writer->addRow(
-                WriterEntityFactory::createRowFromArray([
-                    $i++,
-                    $item['artist_name'],
-                    rtrim($item['track_name'], '1'),
-                    (int)$item['count'],
-                    (int)$item['percentage'],
-                    (double)$item['amount'],
-                    (int)$item['percentage_label'],
-                    (double)$item['amount_2'],
-                    $item['currency_name'],
-                    $item['prav1'],
-                    $item['prav2'],
-                    $item['platform'],
-                    $item['country'],
-                    DateFormat::datumUah2($item['date_report']),
-                ])
-            );
-
-            // ✅ підсумки (малий масив — ок)
-            $cur = $item['currency_name'];
-
-            if (!isset($sum[$cur])) {
-                $sum[$cur] = 0;
-            }
-            $sum[$cur] += $item['amount_2'];
-
-            // ✅ агрегація по артисту
-            $key = $item['artist_name'] . '|' . $cur;
-
-            if (!isset($artistSums[$key])) {
-                $artistSums[$key] = [
-                    $item['artist_name'],
-                    0,
-                    $cur
-                ];
-            }
-
-            $artistSums[$key][1] += abs($item['amount_2']);
-
-            // ✅ debug памʼяті
-            if ($i % 5000 === 0) {
-                echo "Memory: " . round(memory_get_usage()/1024/1024, 2) . " MB\n";
-            }
+        if($reader->count() > 100000) {
+            return $this->generateReportPartnerSpout($model, $invoiceItemsIds, $fileName, $reader);
         }
 
-        // ======================
-        // ✅ Sheet 2: По артистам
-        // ======================
-
-        $writer->addNewSheetAndMakeItCurrent();
-
-        $writer->addRow(
-            WriterEntityFactory::createRowFromArray([
-                'Виконавець', 'Сума Роялті', 'Валюта'
-            ])
-        );
-
-        foreach ($artistSums as $row) {
-            $writer->addRow(
-                WriterEntityFactory::createRowFromArray($row)
-            );
-        }
-
-        // ✅ підсумки
-        foreach ($sum as $currency => $amount) {
-            $writer->addRow(
-                WriterEntityFactory::createRowFromArray([
-                    'TOTAL', $amount, $currency
-                ])
-            );
-        }
-
-        $writer->close();
-
-
-        $writer->close();
-
-        header("Location: /xls/" . $filename);
-        exit;
-
-
-        return basename($filePath);
-    }
-
-    private function generateReportPartner(InvoiceItems $model, array $invoiceItemsIds = [])
-    {
         $spreadSheet = new Spreadsheet();
+        #region Баланс
+        $this->buildBalanceSheet($spreadSheet, $model, $invoiceItemsIds);
+        #endregion Баланс
+
+        #region Звіт по акту
+        $spreadSheet->createSheet();
+        $spreadSheet->setActiveSheetIndex(1);
         $workSheet = $spreadSheet->getActiveSheet();
-        $workSheet->setTitle('Звіт по акту');
-        
+        $workSheet->setTitle($model->artist->translateDocument('Звіт по трекам'));
+
         // OPTIMIZATION: Column widths as array for batch setting
         $columnWidths = [
             'A' => 10, 'B' => 15, 'C' => 15, 'D' => 13, 'E' => 11, 'F' => 12,
@@ -1564,10 +1536,20 @@ class InvoiceItemsController extends Controller
         $workSheet->getRowDimension('1')->setRowHeight(100);
 
         $headers = [
-            '№', 'Виконавець', 'Назва Твору', 'Кіл-ть Використань', 'Частка авторських (суміжних) прав, %',
-            'Загальна сума отриманої Винагороди Видавцем', 'Ставка Винагороди Правовласника за авторські та суміжні права, %',
-            'Сума Роялті правовласника', 'Валюта', 'Вид прав', 'Тип використання', 'Тип та/або ресурс використання',
-            'Країна', 'Період використання Об\'єкта',
+            $model->artist->translateDocument('№'),
+            $model->artist->translateDocument('Виконавець'),
+            $model->artist->translateDocument('Назва Твору'),
+            $model->artist->translateDocument('Кіл-ть Використань'),
+            $model->artist->translateDocument('Частка авторських (суміжних) прав, %'),
+            $model->artist->translateDocument('Загальна сума отриманої Винагороди Видавцем'),
+            $model->artist->translateDocument('Ставка Винагороди Правовласника за авторські та суміжні права, %'),
+            $model->artist->translateDocument('Сума Роялті правовласника'),
+            $model->artist->translateDocument('Валюта'),
+            $model->artist->translateDocument('Вид прав'),
+            $model->artist->translateDocument('Тип використання'),
+            $model->artist->translateDocument('Тип та/або ресурс використання'),
+            $model->artist->translateDocument('Країна'),
+            $model->artist->translateDocument('Період використання Об\'єкта'),
         ];
 
         $workSheet->fromArray($headers, null, "A1");
@@ -1576,41 +1558,46 @@ class InvoiceItemsController extends Controller
         $artistSums = [];  // OPTIMIZATION: Flattened aggregation instead of nested array
         $curs = ['EUR' => 1, 'UAH' => 1, 'USD' => 1];
 
-        // OPTIMIZATION: Preload all invoices with eager loading
-        $invoices = Invoice::find()
-            ->where(['in', 'invoice_id', $invoiceItemsIds['invoice']])
-            ->indexBy('invoice_id')
+        // Load only currency + exchange pairs for selected invoices (lighter than AR + relations).
+        $invoiceRates = (new \yii\db\Query())
+            ->select(['c.currency_name', 'i.exchange'])
+            ->from('invoice i')
+            ->innerJoin('currency c', 'c.currency_id = i.currency_id')
+            ->where(['in', 'i.invoice_id', $invoiceItemsIds['invoice']])
             ->all();
 
-        $payCurrency = [];
-
-        foreach ($invoices as $inv) {
-            $curs[$inv->currency->currency_name] = $inv->exchange;
-            $payCurrency[] = $inv->currency_id;
+        foreach ($invoiceRates as $rateRow) {
+            $curs[(string)$rateRow['currency_name']] = (float)$rateRow['exchange'];
         }
 
-        // OPTIMIZATION: Batch insert rows instead of setCellValue per cell
-        //$tracks = $this->getReportDataXls($invoiceItemsIds['invoice'], $model->artist_id);
+        $foundCurrencyIds = [];
+        $trackIndex = 1;
+        $trackRowNumber = 2;
+        $hasTrackRows = false;
+        $trackChunk = [];
+        $trackChunkStartRow = 2;
+        $chunkSize = 750;
+        $translationCache = [];
 
-        $reader = $this->getReportDataXlsSpout(
-            $invoiceItemsIds['invoice'],
-            $model->artist_id
-        );
-
-        $trackRows = [];
-        $row = 1;
-
-        while ($item = $reader->read()) {
-            // Initialize currency sum if not set
-            if (!isset($sum[$item['currency_name']])) {
-                $sum[$item['currency_name']] = 0;
+        $translate = function (string $value) use ($model, &$translationCache): string {
+            if ($value === '') {
+                return '';
+            }
+            if (!array_key_exists($value, $translationCache)) {
+                $translationCache[$value] = $model->artist->translateDocument($value);
             }
 
-            $sum[$item['currency_name']] += $item['amount_2'];
+            return $translationCache[$value];
+        };
 
-            // Build row array instead of individual setCellValue calls
-            $trackRows[] = [
-                $row,
+        while ($item = $reader->read()) {
+            $sum[$item['currency_name']] = ($sum[$item['currency_name']] ?? 0) + $item['amount_2'];
+            if (isset($item['currency_id'])) {
+                $foundCurrencyIds[(int)$item['currency_id']] = true;
+            }
+
+            $trackChunk[] = [
+                $trackIndex,
                 $item['artist_name'],
                 rtrim($item['track_name'], '1'),
                 $item['count'],
@@ -1619,11 +1606,11 @@ class InvoiceItemsController extends Controller
                 $item['percentage_label'],
                 $item['amount_2'],
                 $item['currency_name'],
-                $item['prav1'],
-                $item['prav2'],
-                $item['platform'],
+                $translate((string)$item['prav1']),
+                $translate((string)$item['prav2']),
+                (string)$item['platform'],
                 $item['country'],
-                DateFormat::datumUah2($item['date_report']),
+                DateFormat::datumUah2($item['date_report'], $model->artist->lang_id),
             ];
 
             // OPTIMIZATION: Aggregate artist sums with simple key instead of nested array
@@ -1635,29 +1622,34 @@ class InvoiceItemsController extends Controller
                     'currency_name' => $item['currency_name'],
                 ];
             }
-            $artistSums[$key]['amount'] += abs($item['amount_2']);
-            $row++;
+            $artistSums[$key]['amount'] = ($artistSums[$key]['amount'] ?? 0) + abs($item['amount_2']);
+            $trackIndex++;
+            $trackRowNumber++;
+            $hasTrackRows = true;
+
+            if (count($trackChunk) >= $chunkSize) {
+                $workSheet->fromArray($trackChunk, null, 'A' . $trackChunkStartRow);
+                $trackChunkStartRow += count($trackChunk);
+                $trackChunk = [];
+                gc_collect_cycles();
+            }
         }
 
-        if (count($payCurrency) < 3) {
+        // Include currencies that have no linked payout rows yet.
+        $excludeCurrencyIds = array_keys($foundCurrencyIds);
+        if (count($excludeCurrencyIds) < 3) {
             $reader = $this->getReportDataXlsSpoutNoPay(
                 $model->artist_id,
                 $model->invoice->quarter,
                 $model->invoice->year,
-                $payCurrency
+                $excludeCurrencyIds
             );
 
             while ($item = $reader->read()) {
-                // Initialize currency sum if not set
-                if (!isset($sum[$item['currency_name']])) {
-                    $sum[$item['currency_name']] = 0;
-                }
+                $sum[$item['currency_name']] = ($sum[$item['currency_name']] ?? 0) + $item['amount_2'];
 
-                $sum[$item['currency_name']] += $item['amount_2'];
-
-                // Build row array instead of individual setCellValue calls
-                $trackRows[] = [
-                    $row,
+                $trackChunk[] = [
+                    $trackIndex,
                     $item['artist_name'],
                     rtrim($item['track_name'], '1'),
                     $item['count'],
@@ -1666,11 +1658,11 @@ class InvoiceItemsController extends Controller
                     $item['percentage_label'],
                     $item['amount_2'],
                     $item['currency_name'],
-                    $item['prav1'],
-                    $item['prav2'],
-                    $item['platform'],
+                    $translate((string)$item['prav1']),
+                    $translate((string)$item['prav2']),
+                    (string)$item['platform'],
                     $item['country'],
-                    DateFormat::datumUah2($item['date_report']),
+                    DateFormat::datumUah2($item['date_report'], $model->artist->lang_id),
                 ];
 
                 // OPTIMIZATION: Aggregate artist sums with simple key instead of nested array
@@ -1682,81 +1674,439 @@ class InvoiceItemsController extends Controller
                         'currency_name' => $item['currency_name'],
                     ];
                 }
-                $artistSums[$key]['amount'] += abs($item['amount_2']);
-                $row++;
+                $artistSums[$key]['amount'] = ($artistSums[$key]['amount'] ?? 0) + abs($item['amount_2']);
+                $trackIndex++;
+                $trackRowNumber++;
+                $hasTrackRows = true;
+
+                if (count($trackChunk) >= $chunkSize) {
+                    $workSheet->fromArray($trackChunk, null, 'A' . $trackChunkStartRow);
+                    $trackChunkStartRow += count($trackChunk);
+                    $trackChunk = [];
+                    gc_collect_cycles();
+                }
             }
         }
 
-        if ($trackRows) {
-            // Batch insert all track rows
-            $workSheet->fromArray($trackRows, null, "A2");
-
-            $row = count($trackRows) + 2;
-
-            // Add totals row
-            $this->addTotalsRow($workSheet, $row, $sum, $curs);
+        if (!empty($trackChunk)) {
+            $workSheet->fromArray($trackChunk, null, 'A' . $trackChunkStartRow);
+            $trackChunkStartRow += count($trackChunk);
+            $trackChunk = [];
         }
 
-        //if (!empty($tracks)) {
-           // $trackRows = [];
-           // $row = 2;
-
-           // foreach ($tracks as $idx => $item) {
-
-          //  }
-
-            // Batch insert all track rows
-           // $workSheet->fromArray($trackRows, null, "A2");
-            //$row = count($trackRows) + 2;
-
+        if ($hasTrackRows) {
             // Add totals row
-           // $this->addTotalsRow($workSheet, $row, $sum, $curs);
-      //  }
-        
-        // OPTIMIZATION: Second sheet data
+            $this->addTotalsRow($model->artist, $workSheet, $trackRowNumber, $sum, $curs);
+        }
+
+        // Style sheet 2 as a readable report table.
+        $sheet2LastRow = $workSheet->getHighestRow();
+        $heavyStyleThreshold = 12000;
+        $workSheet->freezePane('A2');
+        $workSheet->setAutoFilter('A1:N1');
+        $workSheet->getStyle('A1:N1')->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()
+            ->setRGB('D9D9D9');
+        $workSheet->getStyle('A1:N1')->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
+        if ($sheet2LastRow >= 1) {
+            if ($sheet2LastRow <= $heavyStyleThreshold) {
+                $workSheet->getStyle('A1:N' . $sheet2LastRow)->getBorders()->getInside()->setBorderStyle(Border::BORDER_THIN);
+                $workSheet->getStyle('A1:N' . $sheet2LastRow)->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
+                $workSheet->getStyle('A2:N' . $sheet2LastRow)->getAlignment()->setVertical(Alignment::VERTICAL_TOP);
+            } else {
+                // Large exports: keep header style + outside frame, skip cell-by-cell borders/alignment.
+                $workSheet->getStyle('A1:N' . $sheet2LastRow)->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
+            }
+        }
+
+        #endregion Звіт по акту
+
+        #region Звіт по артистам
         $spreadSheet->createSheet();
-        $spreadSheet->setActiveSheetIndex(1);
+        $spreadSheet->setActiveSheetIndex(2);
         $workSheet = $spreadSheet->getActiveSheet();
-        $workSheet->setTitle('Звіт по артистам');
+        $workSheet->setTitle($model->artist->translateDocument('Звіт по артистам'));
         $workSheet->getColumnDimension('A')->setWidth(20);
         $workSheet->getColumnDimension('B')->setWidth(15);
         $workSheet->getColumnDimension('C')->setWidth(10);
         $workSheet->getStyle('A1:C1')->getFont()->setBold(true);
-        
-        // Convert flat artist sums back to array format
-        $tempData2 = [['Виконавець', 'Сума Роялті', 'Валюта']];
+
+        $workSheet->fromArray([[
+            $model->artist->translateDocument('Виконавець'),
+            $model->artist->translateDocument('Сума Роялті'),
+            $model->artist->translateDocument('Валюта')
+        ]]);
+
+        $artistRow = 2;
+        $artistChunk = [];
+        $artistChunkStartRow = 2;
         foreach ($artistSums as $artistSum) {
-            $tempData2[] = [$artistSum['artist_name'], $artistSum['amount'], $artistSum['currency_name']];
+            $artistChunk[] = [
+                $artistSum['artist_name'],
+                $artistSum['amount'],
+                $artistSum['currency_name']
+            ];
+            $artistRow++;
+
+            if (count($artistChunk) >= $chunkSize) {
+                $workSheet->fromArray($artistChunk, null, 'A' . $artistChunkStartRow);
+                $artistChunkStartRow += count($artistChunk);
+                $artistChunk = [];
+            }
         }
 
-        $workSheet->fromArray($tempData2);
-        $totalRow = count($tempData2) + 2;
+        if (!empty($artistChunk)) {
+            $workSheet->fromArray($artistChunk, null, 'A' . $artistChunkStartRow);
+        }
+
+        $totalRow = $artistRow + 1;
 
         // Add totals
-        $this->addTotalsRow($workSheet, $totalRow, $sum, $curs);
+        $this->addTotalsRow($model->artist, $workSheet, $totalRow, $sum, $curs);
+
+        // Style sheet 3.
+        $sheet3LastRow = $workSheet->getHighestRow();
+        $workSheet->freezePane('A2');
+        $workSheet->setAutoFilter('A1:C1');
+        $workSheet->getStyle('A1:C1')->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()
+            ->setRGB('D9D9D9');
+        if ($sheet3LastRow >= 1) {
+            if ($sheet3LastRow <= $heavyStyleThreshold) {
+                $workSheet->getStyle('A1:C' . $sheet3LastRow)->getBorders()->getInside()->setBorderStyle(Border::BORDER_THIN);
+                $workSheet->getStyle('A1:C' . $sheet3LastRow)->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
+            } else {
+                $workSheet->getStyle('A1:C' . $sheet3LastRow)->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
+            }
+        }
+        #endregion Звіт по артистам
 
         // переключитись на 1 аркуш
         $spreadSheet->setActiveSheetIndex(0);
 
-        return $spreadSheet;
+        $writer = new Xlsx($spreadSheet);
+        $cacheDir = Yii::getAlias('@backend/runtime/phpss-cache');
+        FileHelper::createDirectory($cacheDir);
+        $writer->setUseDiskCaching(true, $cacheDir);
+        $writer->setPreCalculateFormulas(false);
+        $writer->save(ReportFilePath::xls($fileName));
+        $spreadSheet->disconnectWorksheets();
+        unset($writer, $spreadSheet);
+        gc_collect_cycles();
+
+        return ReportFilePath::xls($fileName);
+    }
+
+    /**
+     * Build the first "Баланс" sheet with a unified layout used by both report types.
+     *
+     * @return array{sum: array<string, float>, curs: array<string, float>, diff: array<int, int|string>}
+     */
+    private function buildBalanceSheet(Spreadsheet $spreadSheet, InvoiceItems $model, array $invoiceItemsIds = []): array
+    {
+        $artistBalanceService = new ArtistBalanceService();
+        $workSheet = $spreadSheet->getActiveSheet();
+        $workSheet->setTitle($model->artist->translateDocument('Баланс'));
+        $workSheet->getColumnDimension('A')->setWidth(40);
+        $workSheet->getColumnDimension('B')->setWidth(12);
+        $workSheet->getColumnDimension('C')->setWidth(12);
+        $workSheet->getColumnDimension('D')->setWidth(12);
+        $workSheet->getColumnDimension('E')->setWidth(12);
+        $workSheet->getColumnDimension('F')->setWidth(12);
+        $workSheet->getColumnDimension('G')->setWidth(12);
+
+        /*
+         * Banner image is temporarily disabled.
+         * Keep this block for quick restore if needed.
+         *
+         * $logoPath = Yii::getAlias('@backend/web') . '/img/email_label.jpeg';
+         * ... image loading + Drawing setup ...
+         */
+
+        $workSheet->mergeCells('A1:G1');
+        $workSheet->getRowDimension(1)->setRowHeight(38);
+        $workSheet->getStyle('A1:G1')->getFont()->setBold(true)->setSize(16);
+        $workSheet->getStyle('A1:G1')->getAlignment()
+            ->setHorizontal(Alignment::HORIZONTAL_LEFT)
+            ->setVertical(Alignment::VERTICAL_CENTER);
+        $workSheet->getStyle('A1:G1')
+            ->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()
+            ->setARGB('E6E6E6');
+        $workSheet->getStyle('A3:G3')->getFont()->setBold(true);
+        $workSheet->getStyle('A3:G3')
+            ->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()
+            ->setRGB('D9D9D9');
+        $workSheet->getStyle('A3:G3')
+            ->getBorders()
+            ->getOutline()
+            ->setBorderStyle(Border::BORDER_THIN)
+            ->getColor()
+            ->setRGB('000000');
+        $workSheet->getStyle('A3:G3')
+            ->getBorders()
+            ->getInside()
+            ->setBorderStyle(Border::BORDER_THIN)
+            ->getColor()
+            ->setRGB('A5A5A5');
+
+        $balanceData = [];
+        $balanceData[0] = [$model->artist->translateDocument('Звіт за ') . $model->invoice->quarter . $model->artist->translateDocument(' кв. ') . $model->invoice->year . ', ' . $model->artist->name];
+        $workSheet->getStyle('A1:G1')
+            ->getBorders()
+            ->getBottom()
+            ->setBorderStyle(Border::BORDER_THIN)
+            ->getColor()
+            ->setRGB('000000');
+
+        $balanceData[1] = [];
+        $balanceData[2] = [
+            0 => $model->artist->translateDocument('Фінансовий звіт'),
+            1 => $model->artist->translateDocument('Сума'),
+            2 => $model->artist->translateDocument('Валюта'),
+            3 => $model->artist->translateDocument('Сума'),
+            4 => $model->artist->translateDocument('Валюта'),
+            5 => $model->artist->translateDocument('Сума'),
+            6 => $model->artist->translateDocument('Валюта'),
+        ];
+
+        $sum = ['USD' => 0, 'EUR' => 0, 'UAH' => 0];
+        $curs = ['EUR' => 1, 'UAH' => 1, 'USD' => 1];
+        $balance = [];
+        $balanceRow = 3;
+
+        $invoiceIdsForBalance = !empty($invoiceItemsIds['invoice']) ? array_unique(array_map('intval', $invoiceItemsIds['invoice'])) : [$model->invoice_id];
+        foreach ($invoiceIdsForBalance as $invoiceId) {
+            $invoiceModel = ((int)$invoiceId === (int)$model->invoice_id) ? $model->invoice : Invoice::findOne((int)$invoiceId);
+            if ($invoiceModel === null || $invoiceModel->currency === null) {
+                continue;
+            }
+
+            $currencyName = $invoiceModel->currency->currency_name;
+            $curs[$currencyName] = $invoiceModel->exchange;
+        }
+
+        $itemsForBalance = !empty($invoiceItemsIds['items']) ? $invoiceItemsIds['items'] : [$model->id];
+        foreach ($itemsForBalance as $id) {
+            $_model = ((int)$id === (int)$model->id) ? $model : $this->findModel((int)$id);
+            $currencyName = $_model->invoice->currency->currency_name;
+
+            $curs[$currencyName] = $_model->invoice->exchange;
+
+            $balance[$_model->invoice->currency_id] = $artistBalanceService->getBalanceForReport(
+                $_model->artist_id,
+                $_model->invoice->quarter,
+                $_model->invoice->year,
+                $_model->invoice->currency_id,
+                $currencyName
+            );
+        }
+
+        $diff = array_diff([Currency::EUR, Currency::UAH, Currency::USD], array_keys($balance));
+        if ($diff) {
+            foreach ($diff as $currencyId) {
+                $balance[$currencyId] = $artistBalanceService->getBalanceForReport(
+                    $model->artist_id,
+                    $model->invoice->quarter,
+                    $model->invoice->year,
+                    $currencyId,
+                    ($currencyId == Currency::EUR ? 'EUR' : ($currencyId == Currency::UAH ? 'UAH' : 'USD'))
+                );
+            }
+        }
+
+        // Right-side totals should mirror "Сума до сплати" in the balance table.
+        $sum['EUR'] = round(abs((float)($balance[Currency::EUR][11]['value'] ?? 0)), 2);
+        $sum['USD'] = round(abs((float)($balance[Currency::USD][11]['value'] ?? 0)), 2);
+        $sum['UAH'] = round(abs((float)($balance[Currency::UAH][11]['value'] ?? 0)), 2);
+
+        $cur = isset($balance[Currency::EUR])
+            ? Currency::EUR
+            : (isset($balance[Currency::UAH]) ? Currency::UAH : Currency::USD);
+
+        foreach ($balance[$cur] as $key => $item) {
+            $balanceData[$balanceRow] = [
+                0 => strip_tags((string)$item['name']),
+                1 => number_format($balance[Currency::EUR][$key]['value'] ?? 0, 2, '.', ''),
+                2 => $balance[Currency::EUR][$key]['currency_name'] ?? 'EUR',
+                3 => number_format($balance[Currency::USD][$key]['value'] ?? 0, 2, '.', ''),
+                4 => $balance[Currency::USD][$key]['currency_name'] ?? 'USD',
+                5 => number_format($balance[Currency::UAH][$key]['value'] ?? 0, 2, '.', ''),
+                6 => $balance[Currency::UAH][$key]['currency_name'] ?? 'UAH',
+            ];
+            $balanceRow++;
+        }
+
+        $balanceLastRow = max(3, $balanceRow);
+        $workSheet->getStyle('A' . $balanceLastRow . ':G' . $balanceLastRow)->getFont()->setBold(true);
+        $workSheet->getStyle('A' . $balanceLastRow . ':G' . $balanceLastRow)
+            ->getBorders()
+            ->getOutline()
+            ->setBorderStyle(Border::BORDER_THIN)
+            ->getColor()
+            ->setRGB('000000');
+        $workSheet->getStyle('A3:G' . $balanceLastRow)
+            ->getBorders()
+            ->getOutline()
+            ->setBorderStyle(Border::BORDER_THIN)
+            ->getColor()
+            ->setRGB('000000');
+
+        // Fetch income and costs for the current and next quarter
+        $income = $model->artist->getIncome($model->invoice->quarter, $model->invoice->year, $model->invoice->invoice_id);
+        // Fetch costs for the current quarter and the next quarter
+        $costs = $model->artist->getCosts($model->invoice->quarter, $model->invoice->year, null, true);
+        // Fetch costs for the next quarter
+        $nextQuarter = DateFormat::getNextQuarterYear($model->invoice->quarter, $model->invoice->year);
+        // Fetch costs for the next quarter
+        $costsNext = $model->artist->getCosts($nextQuarter['quarter'], $nextQuarter['year']);
+
+        if (count($income) + count($costs) + count($costsNext) > 0) {
+            $balanceRow++;
+            $balanceData[$balanceRow] = [];
+            $balanceRow++;
+            $balanceData[$balanceRow] = [
+                0 => $model->artist->translateDocument('Перелік фінансовиих операцій'),
+            ];
+            $workSheet->getStyle('A' . $balanceRow)->getFont()->setBold(true);
+
+            $balanceRow++;
+            $balanceData[$balanceRow] = [
+                0 => $model->artist->translateDocument('Назва'),
+                1 => $model->artist->translateDocument('Тип'),
+                2 => $model->artist->translateDocument('Сума'),
+                3 => $model->artist->translateDocument('Валюта'),
+                4 => $model->artist->translateDocument('Квартал'),
+                5 => $model->artist->translateDocument('Дата'),
+            ];
+
+            $workSheet->getStyle("A$balanceRow:F$balanceRow")->getFont()->setBold(true);
+            $workSheet->getStyle("A$balanceRow:F$balanceRow")
+                ->getFill()
+                ->setFillType(Fill::FILL_SOLID)
+                ->getStartColor()
+                ->setRGB('BFBFBF');
+            $workSheet->getStyle("A$balanceRow:F$balanceRow")
+                ->getBorders()
+                ->getInside()
+                ->setBorderStyle(Border::BORDER_THIN)
+                ->getColor()
+                ->setRGB('A5A5A5');
+            $workSheet->getStyle("A$balanceRow:F$balanceRow")
+                ->getBorders()
+                ->getOutline()
+                ->setBorderStyle(Border::BORDER_THIN)
+                ->getColor()
+                ->setRGB('000000');
+            $workSheet->getStyle("A$balanceRow:F" . ($balanceRow + count($income) + count($costs) + count($costsNext)))
+                ->getBorders()
+                ->getOutline()
+                ->setBorderStyle(Border::BORDER_THIN)
+                ->getColor()
+                ->setRGB('000000');
+
+            $balanceRow++;
+            foreach ($income as $item) {
+                $balanceData[$balanceRow] = [
+                    0 => $item['description'],
+                    1 => $item['invoice_type_name'] == 'Баланс' ? $model->artist->translateDocument('Нарахування') : $item['invoice_type_name'],
+                    2 => number_format($item['amount'], 2, '.', ''),
+                    3 => $item['currency_name'],
+                    4 => $model->invoice->quarter . ' кв.',
+                    5 => $item['date_item'],
+                ];
+                $balanceRow++;
+            }
+
+            foreach ($costs as $item) {
+                $balanceData[$balanceRow] = [
+                    0 => $item['description'],
+                    1 => $item['invoice_type_name'],
+                    2 => number_format($item['amount'], 2, '.', ''),
+                    3 => $item['currency_name'],
+                    4 => $model->invoice->quarter . $model->artist->translateDocument(' кв.'),
+                    5 => $item['date_item'],
+                ];
+                $balanceRow++;
+            }
+
+            foreach ($costsNext as $item) {
+                $balanceData[$balanceRow] = [
+                    0 => $item['description'],
+                    1 => $item['invoice_type_name'],
+                    2 => number_format($item['amount'], 2, '.', ''),
+                    3 => $item['currency_name'],
+                    4 => $nextQuarter['quarter'] . ' кв.',
+                    5 => $item['date_item'],
+                ];
+                $balanceRow++;
+            }
+        }
+
+        $workSheet->fromArray($balanceData, null, 'A1');
+        $workSheet->setCellValue('I3', $model->artist->translateDocument('Валюта'));
+        $workSheet->setCellValue('J3', $model->artist->translateDocument('Сума'));
+        $workSheet->setCellValue('K3', $model->artist->translateDocument('Курс'));
+        $workSheet->getStyle('I3:K3')->getFont()->setBold(true);
+        $workSheet->getStyle('I3:K3')->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()
+            ->setRGB('D9D9D9');
+        $workSheet->getStyle('I3:K3')->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
+
+        $x = 4;
+        foreach ($sum as $currency => $value) {
+            if ($value > 0) {
+                $workSheet->setCellValue('I' . $x, $currency);
+                $workSheet->setCellValue('J' . $x, number_format($value, 4, '.', ''));
+                if (isset($curs[$currency]) && $curs[$currency] != 1) {
+                    $workSheet->setCellValue('K' . $x, number_format($curs[$currency], 4, '.', ''));
+                }
+                $x++;
+            }
+        }
+
+        if ($x > 4) {
+            $workSheet->getStyle('I4:K' . ($x - 1))->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
+            $workSheet->getStyle('I4:K' . ($x - 1))->getBorders()->getInside()->setBorderStyle(Border::BORDER_THIN);
+        }
+
+        $workSheet->setSelectedCell('A1');
+
+        return [
+            'sum' => $sum,
+            'curs' => $curs,
+            'diff' => $diff,
+        ];
     }
 
     /**
      * OPTIMIZATION: Extract repeated totals row logic into helper method
      */
-    private function addTotalsRow($workSheet, int $startRow, array $sum, array $curs): void
+    private function addTotalsRow(Artist $artistModel, $workSheet, int $startRow, array $sum, array $curs): void
     {
         $j = $startRow;
-        $workSheet->setCellValue('A' . $j, 'Всього:');
+        $workSheet->setCellValue('A' . $j, $artistModel->translateDocument('Всього:'));
         $workSheet->getStyle('A' . $j)->getFont()->setBold(true);
         ++$j;
 
-        $workSheet->setCellValue('A' . $j, 'Валюта');
-        $workSheet->setCellValue('B' . $j, 'Сума');
-        $workSheet->setCellValue('C' . $j, 'Курс');
+        $workSheet->setCellValue('A' . $j, $artistModel->translateDocument('Валюта'));
+        $workSheet->setCellValue('B' . $j, $artistModel->translateDocument('Сума'));
+        $workSheet->setCellValue('C' . $j, $artistModel->translateDocument('Курс'));
         foreach (['A', 'B', 'C'] as $col) {
             $workSheet->getStyle($col . $j)->getFont()->setBold(true);
         }
+        $workSheet->getStyle('A' . $j . ':C' . $j)->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()
+            ->setRGB('D9D9D9');
+        $workSheet->getStyle('A' . $j . ':C' . $j)->getBorders()->getInside()->setBorderStyle(Border::BORDER_THIN);
+        $workSheet->getStyle('A' . $j . ':C' . $j)->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
 
         ++$j;
         foreach ($sum as $key => $amount) {
@@ -1768,6 +2118,11 @@ class InvoiceItemsController extends Controller
                 }
                 ++$j;
             }
+        }
+
+        if ($j > $startRow) {
+            $workSheet->getStyle('A' . $startRow . ':C' . ($j - 1))->getBorders()->getInside()->setBorderStyle(Border::BORDER_THIN);
+            $workSheet->getStyle('A' . $startRow . ':C' . ($j - 1))->getBorders()->getOutline()->setBorderStyle(Border::BORDER_THIN);
         }
     }
 
@@ -1784,54 +2139,53 @@ class InvoiceItemsController extends Controller
                     COALESCE(atu.name, a2ow.name) as prav2,
                     COALESCE(a_s.name, qq.p3) as platform,
                     c.currency_name
-                    FROM (SELECT  t.artist_name as artist_name,
-                    t.name as track_name,
-                    ii2.artist_percentage as percentage,
-                  	ii2.percentage as percentage_label,
-                    ari.platform as p3,
-                    ari.date_report,
-                    ari.country,
-      				ari.track_id,
-            	sum(ari.count) as count,
-               	ROUND(sum(ari.amount), 5) as amount,
-               	ROUND(sum(ari.amount * ii2.percentage / 100), 5) as amount_2,
-                
-                ar.aggregator_id,
-                i.currency_id
-                
-			FROM `invoice_items` ii
-                INNER JOIN invoice_items ii2 ON ii2.payment_invoice_id = ii.invoice_id and ii.artist_id = ii2.artist_id
-				INNER JOIN invoice i ON i.invoice_id = ii2.invoice_id
-				
-				INNER JOIN aggregator_report ar ON ar.id = i.aggregator_report_id
-					and ar.report_status_id = 2
-				INNER JOIN aggregator_report_item ari ON ari.report_id = ar.id
-					and ii2.track_id = ari.track_id
-				INNER JOIN track t ON t.id = ii2.track_id
-					and ii.artist_id = t.artist_id
-				
-                WHERE ii.invoice_id in ($invoiceIds)
-                  AND ii2.artist_id = :artist_id
-                   GROUP BY ari.track_id, ari.platform, ari.country, ari.date_report
-              ) as qq
-                LEFT JOIN currency c ON c.currency_id= qq.currency_id
-    
-				LEFT JOIN aggregator agg ON agg.aggregator_id = qq.aggregator_id
-				LEFT JOIN aggregator_type_use atu ON atu.type_id = agg.type_use_id
-				LEFT JOIN aggregator_service a_s ON a_s.service_id = agg.service_id
-                LEFT JOIN ownership o ON o.id = agg.ownership_type
-                
-				LEFT JOIN (
-					SELECT aggregator_id, GROUP_CONCAT(ot_.name) as name
-					FROM aggregator_to_ownership_type
-						INNER JOIN ownership_type ot_ ON ot_.id = ownership_type_id
-					GROUP BY aggregator_id
-				) as a2ow ON a2ow.aggregator_id = agg.aggregator_id
-        WHERE qq.amount_2 <> 0
-        ORDER BY qq.currency_id ASC, qq.track_id ASC, qq.date_report ASC";
+                    FROM (
+                        SELECT  t.artist_name as artist_name,
+                            t.name as track_name,
+                            ii2.artist_percentage as percentage,
+                            ii2.percentage as percentage_label,
+                            ari.platform as p3,
+                            ari.date_report,
+                            ari.country,
+                            ari.track_id,
+                            sum(ari.count) as count,
+                            ROUND(sum(ari.amount), 5) as amount,
+                            ROUND(sum(ari.amount * ii2.percentage / 100), 5) as amount_2,
+                            ar.aggregator_id,
+                            i.currency_id
+                        FROM `invoice_items` ii
+                            INNER JOIN invoice i2 ON i2.invoice_id = ii.invoice_id
+                            INNER JOIN invoice_items ii2 ON ii2.payment_invoice_id = ii.invoice_id AND ii.artist_id = ii2.artist_id
+				            INNER JOIN invoice i ON i.invoice_id = ii2.invoice_id
+
+                            INNER JOIN aggregator_report ar ON ar.id = i.aggregator_report_id
+                                and ar.report_status_id = 2
+                            INNER JOIN aggregator_report_item ari ON ari.report_id = ar.id
+                                and ii2.track_id = ari.track_id
+                            INNER JOIN track t ON t.id = ii2.track_id
+                                and ii.artist_id = t.artist_id
+
+                        WHERE ii.invoice_id in ($invoiceIds)
+                          AND ii2.artist_id = :artist_id
+                          AND i2.quarter = i.quarter
+                          AND i2.year = i.year
+                        GROUP BY i.currency_id, ari.track_id, ari.platform, ari.country, ari.date_report
+                        ) as qq
+                    LEFT JOIN currency c ON c.currency_id= qq.currency_id
+                    LEFT JOIN aggregator agg ON agg.aggregator_id = qq.aggregator_id
+                    LEFT JOIN aggregator_type_use atu ON atu.type_id = agg.type_use_id
+                    LEFT JOIN aggregator_service a_s ON a_s.service_id = agg.service_id
+                    LEFT JOIN ownership o ON o.id = agg.ownership_type
+                    LEFT JOIN (
+                        SELECT aggregator_id, GROUP_CONCAT(ot_.name) as name
+                        FROM aggregator_to_ownership_type
+                            INNER JOIN ownership_type ot_ ON ot_.id = ownership_type_id
+                        GROUP BY aggregator_id
+                    ) as a2ow ON a2ow.aggregator_id = agg.aggregator_id
+                WHERE qq.amount_2 <> 0
+                ORDER BY qq.currency_id ASC, qq.track_id ASC, qq.date_report ASC";
 
         return Yii::$app->db->createCommand($query)
-            //  ->bindValue(':invoice_id', $invoice_id)
             ->bindValue(':artist_id', $artist_id)
             ->query();
     }
@@ -1841,7 +2195,9 @@ class InvoiceItemsController extends Controller
      */
     private function getReportDataXlsSpoutNoPay(int $artist_id, int $quarter, int $year, array $payCurrency): \yii\db\DataReader|array
     {
-        $currencyIds = implode(',', $payCurrency);
+        $currencyIds = !empty($payCurrency)
+            ? implode(',', array_map('intval', $payCurrency))
+            : '0';
         $query = "SELECT IF(a.id != a2.id, CONCAT(a.name, ' (', a2.name, ')'), t.artist_name)as artist_name,
                     t.name as track_name,
                     ii.artist_percentage as percentage,
@@ -1908,39 +2264,39 @@ class InvoiceItemsController extends Controller
                     t.name as track_name,
                     ii2.artist_percentage as percentage,
                   	ii2.percentage as percentage_label,
-                   ari.platform as p3,
+                    ari.platform as p3,
                     ari.date_report,
                     ari.country,
       				ari.track_id,
             	sum(ari.count) as count,
                	ROUND(sum(ari.amount), 5) as amount,
                	ROUND(sum(ari.amount * ii2.percentage / 100), 5) as amount_2,
-                
+
                 ar.aggregator_id,
                 i.currency_id
-                
+
 			FROM `invoice_items` ii
                 INNER JOIN invoice_items ii2 ON ii2.payment_invoice_id = ii.invoice_id and ii.artist_id = ii2.artist_id
 				INNER JOIN invoice i ON i.invoice_id = ii2.invoice_id
-				
+
 				INNER JOIN aggregator_report ar ON ar.id = i.aggregator_report_id
 					and ar.report_status_id = 2
 				INNER JOIN aggregator_report_item ari ON ari.report_id = ar.id
 					and ii2.track_id = ari.track_id
 				INNER JOIN track t ON t.id = ii2.track_id
 					and ii.artist_id = t.artist_id
-				
+
                 WHERE ii.invoice_id in ($invoiceIds)
                   AND ii2.artist_id = :artist_id
-                   GROUP BY ari.track_id, ari.platform, ari.country, ari.date_report
+                   GROUP BY i.currency_id, ari.track_id, ari.platform, ari.country, ari.date_report
               ) as qq
                 LEFT JOIN currency c ON c.currency_id= qq.currency_id
-    
+
 				LEFT JOIN aggregator agg ON agg.aggregator_id = qq.aggregator_id
 				LEFT JOIN aggregator_type_use atu ON atu.type_id = agg.type_use_id
 				LEFT JOIN aggregator_service a_s ON a_s.service_id = agg.service_id
                 LEFT JOIN ownership o ON o.id = agg.ownership_type
-                
+
 				LEFT JOIN (
 					SELECT aggregator_id, GROUP_CONCAT(ot_.name) as name
 					FROM aggregator_to_ownership_type
@@ -1949,9 +2305,8 @@ class InvoiceItemsController extends Controller
 				) as a2ow ON a2ow.aggregator_id = agg.aggregator_id
         WHERE qq.amount_2 <> 0
         ORDER BY qq.currency_id ASC, qq.track_id ASC, qq.date_report ASC";
-        
+
         return Yii::$app->db->createCommand($query)
-          //  ->bindValue(':invoice_id', $invoice_id)
             ->bindValue(':artist_id', $artist_id)
             ->queryAll();
     }
@@ -2007,7 +2362,7 @@ class InvoiceItemsController extends Controller
                 GROUP BY aggregator_id
             ) as a2ow ON a2ow.aggregator_id = agg.aggregator_id
             LEFT JOIN ownership o ON o.id = agg.ownership_type
-            WHERE ii.payment_invoice_id is not null
+            WHERE ii.payment_invoice_id is null
             and ii.artist_id = :artist_id
             and i.quarter = :quarter
             and i.year = :year
@@ -2020,11 +2375,11 @@ class InvoiceItemsController extends Controller
             ->bindValue(':currency_id', $currency_id)
             ->queryAll();
     }
-	
+
     private function getReportData(int $invoice_id, int $artist_id, bool $groupBy = false): \yii\db\DataReader|array
     {
         if ($groupBy) {
-            $queryGroupBy = ",
+            $queryGroupBy = ", 
             	sum(ari.count) as count,
                	ROUND(sum(IF(IFNULL(ii2.artist_percentage, t2p.percentage) != 100, IFNULL(ii2.artist_percentage, t2p.percentage)/ 100 * ari.amount, ari.amount)), 5) as amount,
                	ROUND(sum(IF(IFNULL(ii2.artist_percentage, t2p.percentage) != 100, IFNULL(ii2.artist_percentage, t2p.percentage) / 100 * ari.amount, ari.amount) * (IFNULL(ii2.percentage, t2p2.percentage) / 100)), 5) as amount_2
@@ -2036,7 +2391,7 @@ class InvoiceItemsController extends Controller
              ORDER BY ari.track_id ASC
             ";
         } else {
-            $queryGroupBy = ",
+            $queryGroupBy = ", 
             	ari.count,
              	ROUND(IF(IFNULL(ii2.artist_percentage, t2p.percentage) != 100, IFNULL(ii2.artist_percentage, t2p.percentage) / 100 * ari.amount, ari.amount), 5) as amount,
                 ROUND(IF(IFNULL(ii2.artist_percentage, t2p.percentage) != 100, IFNULL(ii2.artist_percentage, t2p.percentage) / 100 * ari.amount, ari.amount) * (IFNULL(ii2.percentage, t2p2.percentage) / 100), 5) as amount_2
@@ -2064,7 +2419,7 @@ class InvoiceItemsController extends Controller
         		INNER JOIN invoice i2 ON i2.invoice_id = ii.invoice_id
                 INNER JOIN invoice_items ii2 ON ii2.payment_invoice_id = ii.invoice_id
 				INNER JOIN invoice i ON i.invoice_id = ii2.invoice_id
-				
+
 				INNER JOIN aggregator_report ar ON ar.id = i.aggregator_report_id
 					and ar.report_status_id = 2
 				INNER JOIN aggregator_report_item ari ON ari.report_id = ar.id
@@ -2090,7 +2445,7 @@ class InvoiceItemsController extends Controller
 					WHERE t2p.artist_id = :artist_id
 					GROUP BY t2p.artist_id, t2p.track_id, a2ot.aggregator_id
 				) as t2p ON t2p.aggregator_id = agg.aggregator_id
-                        and t2p.artist_id = ii2.artist_id 
+                        and t2p.artist_id = ii2.artist_id
                         and t2p.track_id = t.id
                 LEFT JOIN track_to_percentage t2p2 ON t2p2.track_id = t.id and t2p2.artist_id = t.artist_id and t2p2.ownership_type = 5
                 WHERE ii.artist_id = ii2.artist_id
@@ -2176,7 +2531,7 @@ class InvoiceItemsController extends Controller
                    		and i2.quarter = i.quarter
                    		and i2.year = i.year
                   ";
-		
+
 		if ($groupBy) {
 			$query .= "
 				 GROUP BY ari.track_id
@@ -2190,7 +2545,7 @@ class InvoiceItemsController extends Controller
 				ORDER BY ari.track_id ASC, ari.date_report ASC
         	";
 		}
-        
+
 
         return Yii::$app->db->createCommand($query)
             ->bindValue(':invoice_id', $invoice_id)
@@ -2258,20 +2613,22 @@ class InvoiceItemsController extends Controller
                 INNER JOIN `invoice` as i ON i.invoice_id = ii.invoice_id ";
 
         if (!empty($statusId)) {
-            $q .= " AND i.invoice_status_id = {$statusId}
-            ";
+            if (in_array((int)$statusId, [InvoiceStatus::Calculated, InvoiceStatus::InProgress], true)) {
+                $q .= " AND i.invoice_status_id = {$statusId}
+                ";
+            }
         }
 
         $q .= "
-            AND i.invoice_type = 2 
+            AND i.invoice_type = 2
             AND i.quarter = {$invoiceItem->invoice->quarter}
             AND i.`year` = {$invoiceItem->invoice->year}
             AND i.invoice_id != {$invoiceItem->invoice_id}
             ";
 
         if (!empty($logTypeId)) {
-            $q .= " LEFT JOIN invoice_log il ON il.invoice_id = i.invoice_id 
-                    and il.artist_id = ii.artist_id 
+            $q .= " LEFT JOIN invoice_log il ON il.invoice_id = i.invoice_id
+                    and il.artist_id = ii.artist_id
                     and il.log_type_id = {$logTypeId}
                     ";
         }
@@ -2292,6 +2649,21 @@ class InvoiceItemsController extends Controller
         }
 
         return $result;
+    }
+
+    public function getActPdfState(int $id): array
+    {
+        $filename = $this->getActPdfName($id);
+        $filePath = self::getHomePage() . 'pdf/' . $filename;
+        clearstatcache(true, $filePath);
+
+        $exists = is_file($filePath) && is_readable($filePath);
+
+        return [
+            'filename' => $filename,
+            'url' => '/pdf/' . rawurlencode($filename),
+            'exists' => $exists,
+        ];
     }
     
     #region test

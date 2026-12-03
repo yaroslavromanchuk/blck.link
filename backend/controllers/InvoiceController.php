@@ -35,13 +35,13 @@ use yii\web\Controller;
 use yii\web\NotFoundHttpException;
 use yii\filters\VerbFilter;
 use yii\web\Response;
+use common\components\ReportFilePath;
 
 /**
  * InvoiceController implements the CRUD actions for Invoice model.
  */
 class InvoiceController extends Controller
 {
-    private static string $homePage = '/home/atpjwxlx/domains/blck.link/public_html/backend/web/';
     /**
      * {@inheritdoc}
      */
@@ -384,10 +384,9 @@ class InvoiceController extends Controller
                             AND ii.payment_invoice_id is null
                             AND i.currency_id = {$model->currency_id}
                             AND (
-                                i.year < {$model->year}
-                                OR (i.year = {$model->year} AND i.quarter <= {$model->quarter})
-                            )
-                            #and ii.invoice_id < {$model->invoice_id}
+                                (i.year < {$model->year} OR (i.year = {$model->year} AND i.quarter <= {$model->quarter}))
+                                OR (i.invoice_type = 3 AND (i.year > {$model->year} OR i.quarter > {$model->quarter}))
+                                )
                             "
                     )->execute();
                     
@@ -641,15 +640,15 @@ class InvoiceController extends Controller
         
         switch ($model->invoice_type) {
             case 1:
-                $filename = "report_aggregator_{$model->aggregator_id}_q{$model->quarter}_{$model->invoice_id}.xlsx";
+                $filename = "report_aggregator_{$model->aggregator_id}_q{$model->quarter}_{$model->year}_{$model->invoice_id}.xlsx";
                 break;
             case 2:
-                $filename = "report_invoice_q_{$model->quarter}_{$model->invoice_id}.xlsx";
+                $filename = "report_invoice_q_{$model->quarter}_y_{$model->year}_i_{$model->invoice_id}.xlsx";
                 break;
             default: $filename = '';
         }
 
-        $filePath = self::$homePage . 'xls/' . $filename;
+        $filePath = ReportFilePath::xls($filename);
         clearstatcache(true, $filePath);
 
         if (file_exists($filePath)) {
@@ -689,13 +688,9 @@ class InvoiceController extends Controller
             $workSheet->fromArray(array_merge($header, $data), null, 'A1');
             
             if (count($data)) {
-                $i = (count($data) +2);
-                $workSheet->setCellValue('C' . $i, round(array_sum(array_column($data, 'all_sum')), 2));
-                $workSheet->setCellValue('D' . $i, round(array_sum(array_column($data, 'artist_sum')), 2));
-                $workSheet->setCellValue('E' . $i, round(array_sum(array_column($data, 'label_sum')), 2));
+                $i = (count($data) +1);
                 $workSheet->getStyle('C'. $i . ':E' . $i)->getFont()->setBold(true);
-                //$workSheet->getStyle('D'. (count($tempData)))->getFont()->setBold(true);
-                //$workSheet->getStyle('E'. (count($tempData)))->getFont()->setBold(true);
+
             }
         } else {
             $spreadSheet = new Spreadsheet();
@@ -727,7 +722,7 @@ class InvoiceController extends Controller
         }
 
         $writer = new Xlsx($spreadSheet);
-        $writer->save($filePath);
+        $writer->save(ReportFilePath::xls($filename));
         header("Location: /xls/".$filename);
         exit;
        // $this->redirect("/xls/" . $filename);
@@ -1020,15 +1015,16 @@ class InvoiceController extends Controller
 
         $filename = $name . ".xlsx";
         $writer = new Xlsx($spreadSheet);
-        $writer->save(self::$homePage . 'xls/' . $filename);
-        
+        $writer->save(ReportFilePath::xls($filename));
+
         $this->redirect("/xls/".$filename);
     }
-    
+
     /**
      * @param int $currentInvoiceId
      * @param int $artistId
      * @param int $currencyId
+     * @param float $sum
      * @return Response
      * @throws Exception
      * @throws NotFoundHttpException
@@ -1050,6 +1046,19 @@ class InvoiceController extends Controller
             ->one();
         
         if ($payInvoice) {
+            $existInPayInvoice = InvoiceItems::find()
+                ->where([
+                    'invoice_id' => $payInvoice->invoice_id,
+                    'artist_id' => $artistId,
+                ])
+                ->one();
+
+            if ($existInPayInvoice) {
+                Yii::$app->session->setFlash('error', 'Артист вже доданий до інвойсу виплат №' . $payInvoice->invoice_id);
+
+                return $this->redirect(['invoice/view', 'id' => $currentInvoiceId]);
+            }
+
             $payInvoiceItems = new InvoiceItems();
             $payInvoiceItems->invoice_id = $payInvoice->invoice_id;
             $payInvoiceItems->artist_id = $artistId;
@@ -1068,56 +1077,6 @@ class InvoiceController extends Controller
             Yii::$app->session->setFlash('success', 'Записи артиста додано до інвойсу виплат №' . $payInvoice->invoice_id);
             
             return $this->redirect(['invoice/view', 'id' => $currentInvoiceId]);
-           
-           /* $artist = Artist::findOne($artistId);
-            
-            if (!is_null($artist)) {
-                switch ($payInvoice->currency_id) {
-                    case Currency::EUR:
-                        if ($artist->deposit_1 > 0) {
-                            $payInvoiceItems->amount = $artist->deposit_1 * -1;
-                        } else {
-                            Yii::$app->session->setFlash('error', 'Артист з мінуосвим депозитом EUR, не можна додати в інвойс на виплату.');
-                            
-                            return $this->redirect(['invoice/view', 'id' => $currentInvoiceId]);
-                        }
-                        break;
-                    case Currency::UAH:
-                        if ($artist->deposit > 0) {
-                            $payInvoiceItems->amount = $artist->deposit * -1;
-                        } else {
-                            Yii::$app->session->setFlash('error', 'Артист з мінуосвим депозитом UAH, не можна додати в інвойс на виплату.');
-                            
-                            return $this->redirect(['invoice/view', 'id' => $currentInvoiceId]);
-                        }
-                        break;
-                    case Currency::USD:
-                        if ($artist->deposit_3 > 0) {
-                            $payInvoiceItems->amount = $artist->deposit_3 * -1;
-                        } else {
-                            Yii::$app->session->setFlash('error', 'Артист з мінуосвим депозитом USD, не можна додати в інвойс на виплату.');
-                            
-                            return $this->redirect(['invoice/view', 'id' => $currentInvoiceId]);
-                        }
-                        break;
-                }
-                
-                if (!$payInvoiceItems->save()) {
-                    $errors = $payInvoiceItems->getErrors();
-                    Yii::$app->session->setFlash('error', current($errors));
-                    
-                    return $this->redirect(['invoice/view', 'id' => $currentInvoiceId]);
-                }
-                
-                $payInvoice->calculate();
-                
-                Yii::$app->session->setFlash('success', 'Записи артиста додано до інвойсу виплат №' . $payInvoice->invoice_id);
-                
-                return $this->redirect(['invoice/view', 'id' => $currentInvoiceId]);
-            } else {
-                Yii::$app->session->setFlash('error', 'Артиста не знайдений.');
-                return $this->redirect(['invoice/view', 'id' => $currentInvoiceId]);
-            }*/
         } else {
             Yii::$app->session->setFlash('error', 'Інвойс виплат не знайдено для валюти '. Currency::findOne($currencyId)->currency_name);
         }
