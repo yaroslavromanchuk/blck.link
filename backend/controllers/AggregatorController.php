@@ -559,12 +559,13 @@ class AggregatorController extends Controller
                 if ($cache['aggregator_id'] == 2) {
                     if (!array_key_exists($cleanIsrc, $foundBroma)
                         || trim((string)($foundBroma[$cleanIsrc] ?? '')) === '') {
-                        throw new RuntimeException(json_encode($buildInvalidRowPayload(
-                            $rowNumber,
-                            $rawIsrc,
-                            'Відсутній мапінг у таблиці broma: не знайдено ISRC для унікального коду ' . $cleanIsrc,
-                            $cleanIsrc
-                        ), JSON_THROW_ON_ERROR));
+                        throw new RuntimeException(json_encode([
+                            'row' => $rowNumber,
+                            'value' => $rawIsrc,
+                            'issue' => 'Відсутній мапінг у таблиці broma: не знайдено ISRC для унікального коду ' . $cleanIsrc,
+                            'symbol' => $cleanIsrc,
+                            'mapping_code' => $cleanIsrc,
+                        ], JSON_THROW_ON_ERROR));
                     }
 
                     $cleanIsrc = preg_replace('/[^A-Z0-9]/i', '', trim((string)$foundBroma[$cleanIsrc]));
@@ -738,7 +739,10 @@ class AggregatorController extends Controller
                     $value = (string)($item['value'] ?? '');
                     $issue = (string)($item['issue'] ?? 'Невідоме поле ISRC');
                     $symbol = array_key_exists('symbol', $item) && $item['symbol'] !== null ? (string)$item['symbol'] : null;
-                    $key = $row . '|' . $value . '|' . $issue . '|' . ($symbol ?? '');
+                    $mappingCode = (string)($item['mapping_code'] ?? '');
+                    $key = $mappingCode !== ''
+                        ? 'broma_mapping|' . $mappingCode
+                        : $row . '|' . $value . '|' . $issue . '|' . ($symbol ?? '');
 
                     if (isset($seen[$key])) {
                         continue;
@@ -750,6 +754,7 @@ class AggregatorController extends Controller
                         'value' => $value,
                         'issue' => $issue,
                         'symbol' => $symbol,
+                        'mapping_code' => $mappingCode !== '' ? $mappingCode : null,
                     ];
                 }
 
@@ -1269,6 +1274,55 @@ class AggregatorController extends Controller
         }
 
         return null;
+    }
+
+    public function actionSaveBromaMapping()
+    {
+        if (!Yii::$app->request->isPost) {
+            return $this->asJson(['success' => false, 'message' => 'Неприпустимий метод запиту']);
+        }
+
+        $number = strtoupper(preg_replace('/[^A-Z0-9]/i', '', trim((string)Yii::$app->request->post('number'))));
+        $rawIsrc = trim((string)Yii::$app->request->post('isrc'));
+        $isrc = strtoupper(preg_replace('/[^A-Z0-9]/i', '', $rawIsrc));
+
+        if ($number === '') {
+            return $this->asJson(['success' => false, 'message' => 'Не вказано код Broma']);
+        }
+
+        if ($isrc === '' || !(new Isrc($isrc))->isValid()) {
+            return $this->asJson([
+                'success' => false,
+                'message' => 'Вкажіть коректний 12-символьний ISRC',
+            ]);
+        }
+
+        $isrc = (new Isrc($isrc))->getIsrc(false);
+        if ($isrc === '') {
+            return $this->asJson(['success' => false, 'message' => 'Не вдалося нормалізувати ISRC']);
+        }
+
+        $existing = (new Query())
+            ->from('broma')
+            ->where(['number' => $number])
+            ->exists(Yii::$app->db);
+
+        if ($existing) {
+            Yii::$app->db->createCommand()
+                ->update('broma', ['isrc' => $isrc], ['number' => $number])
+                ->execute();
+        } else {
+            Yii::$app->db->createCommand()
+                ->insert('broma', ['number' => $number, 'isrc' => $isrc])
+                ->execute();
+        }
+
+        return $this->asJson([
+            'success' => true,
+            'message' => 'Мапінг успішно збережено',
+            'number' => $number,
+            'isrc' => $isrc,
+        ]);
     }
 
 

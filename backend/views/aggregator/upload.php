@@ -2,6 +2,7 @@
 
 use yii\helpers\Html;
 use yii\widgets\ActiveForm;
+use yii\bootstrap\Modal;
 
 /* @var $this yii\web\View */
 /* @var $model backend\models\UploadReport */
@@ -500,11 +501,21 @@ $(function() {
             var value = row && row.value ? row.value : '—';
             var rowNumber = row && row.row !== undefined && row.row !== null ? row.row : '';
 
-            rowsHtml += '<tr>' +
+            var mappingCode = row && row.mapping_code ? String(row.mapping_code) : '';
+            var actionHtml = '—';
+
+            if (mappingCode !== '') {
+                actionHtml = '<button type="button" class="btn btn-sm btn-primary open-broma-mapping" data-code="' +
+                    $('<div>').text(mappingCode).html() + '" data-number="' +
+                    $('<div>').text(mappingCode).html() + '">Додати ISRC мапінг</button>';
+            }
+
+            rowsHtml += '<tr data-mapping-code="' + $('<div>').text(mappingCode).html() + '">' +
                 '<td>' + $('<div>').text(String(rowNumber)).html() + '</td>' +
                 '<td>' + $('<div>').text(String(value)).html() + '</td>' +
                 '<td>' + $('<div>').text(String(issue)).html() + '</td>' +
                 '<td>' + $('<div>').text(String(symbol)).html() + '</td>' +
+                '<td class="broma-mapping-action">' + actionHtml + '</td>' +
                 '</tr>';
         });
 
@@ -512,7 +523,7 @@ $(function() {
             '<h4 class="mt-0 mb-15">Помилки рядків звіту</h4>' +
             '<div class="table-responsive">' +
             '<table class="table table-bordered table-striped table-hover" style="margin-bottom:0;">' +
-            '<thead><tr><th>Рядок</th><th>Значення</th><th>Опис помилки</th><th>Код / символ</th></tr></thead>' +
+            '<thead><tr><th>Рядок</th><th>Значення</th><th>Опис помилки</th><th>Код / символ</th><th>Дії</th></tr></thead>' +
             '<tbody>' + rowsHtml + '</tbody>' +
             '</table>' +
             '</div>' +
@@ -695,8 +706,79 @@ $(function() {
             }
         });
     });
+
+    // Broma mapping modal
+    var bromaMappingModal = $('#broma-mapping-modal');
+
+    $(document).on('click', '.open-broma-mapping', function() {
+        var code = $(this).attr('data-code') || '';
+
+        $('#broma-mapping-code').val(code);
+        $('#broma-mapping-number').val(code);
+        $('#broma-mapping-isrc').val('').removeClass('has-error');
+        $('#broma-mapping-error').text('');
+        $('#broma-mapping-submit').prop('disabled', false).text('Зберегти мапінг');
+        bromaMappingModal.data('trigger-button', $(this));
+        bromaMappingModal.modal('show');
+    });
+
+    $('#broma-mapping-form').on('submit', function(e) {
+        e.preventDefault();
+        $('#broma-mapping-submit').prop('disabled', true).text('Збереження...');
+        $('#broma-mapping-error').text('');
+
+        $.ajax({
+            url: '/aggregator/save-broma-mapping',
+            method: 'POST',
+            data: $(this).serialize(),
+            dataType: 'json',
+            success: function(data) {
+                if (data.success) {
+                    var number = String(data.number || $('#broma-mapping-number').val());
+                    $('.open-broma-mapping').filter(function() {
+                        return $(this).attr('data-code') === number;
+                    }).replaceWith('<span class="label label-success broma-mapping-success">Мапінг додано: ' +
+                        $('<div>').text(String(data.isrc)).html() + '</span>');
+
+                    bromaMappingModal.modal('hide');
+                    $('#broma-mapping-isrc').val('');
+                } else {
+                    $('#broma-mapping-error').text(data.message || 'Помилка збереження мапінгу');
+                    $('#broma-mapping-submit').prop('disabled', false).text('Зберегти мапінг');
+                }
+            },
+            error: function(jqXHR) {
+                var message = jqXHR.responseJSON && jqXHR.responseJSON.message
+                    ? jqXHR.responseJSON.message
+                    : 'Помилка збереження мапінгу';
+                $('#broma-mapping-error').text(message);
+                $('#broma-mapping-submit').prop('disabled', false).text('Зберегти мапінг');
+            }
+        });
+    });
 });
 JS;
 $this->registerJs($script);
 
-
+Modal::begin([
+    'id' => 'broma-mapping-modal',
+    'header' => '<h4 class="modal-title">Додати мапінг Broma</h4>',
+]); ?>
+<form id="broma-mapping-form">
+    <input type="hidden" name="<?= Yii::$app->request->csrfParam ?>" value="<?= Yii::$app->request->getCsrfToken() ?>">
+    <input type="hidden" id="broma-mapping-number" name="number" value="">
+    <div class="form-group">
+        <label>Код Broma</label>
+        <input type="text" id="broma-mapping-code" class="form-control" readonly>
+    </div>
+    <div class="form-group">
+        <label for="broma-mapping-isrc">ISRC</label>
+        <input type="text" id="broma-mapping-isrc" name="isrc" class="form-control" maxlength="12" required>
+        <div id="broma-mapping-error" class="text-danger" style="margin-top:8px;"></div>
+    </div>
+    <div class="text-right">
+        <button type="button" class="btn btn-default" data-dismiss="modal">Скасувати</button>
+        <button type="submit" id="broma-mapping-submit" class="btn btn-success">Зберегти мапінг</button>
+    </div>
+</form>
+<?php Modal::end(); ?>
