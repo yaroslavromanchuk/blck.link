@@ -2650,6 +2650,21 @@ class InvoiceItemsController extends Controller
 
         return $result;
     }
+
+    public function getActPdfState(int $id): array
+    {
+        $filename = $this->getActPdfName($id);
+        $filePath = self::getHomePage() . 'pdf/' . $filename;
+        clearstatcache(true, $filePath);
+
+        $exists = is_file($filePath) && is_readable($filePath);
+
+        return [
+            'filename' => $filename,
+            'url' => '/pdf/' . rawurlencode($filename),
+            'exists' => $exists,
+        ];
+    }
     
     #region test
     
