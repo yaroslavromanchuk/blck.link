@@ -83,7 +83,7 @@ class Artist extends \yii\db\ActiveRecord
     public function rules(): array
 	{
         return [
-            [['name', 'percentage',  'type_id', 'label_id', 'artist_type_id'], 'required'],
+            [['name', 'percentage',  'type_id', 'label_id', 'artist_type_id', 'lang_id'], 'required'],
             [['type_id', 'label_id', 'active', 'admin_id', 'country_id', 'lang_id', 'percentage', 'percentage_distribution', 'telegram_id', 'artist_type_id', 'last_payment_invoice', 'label_id', 'notify'], 'integer'],
             [['edrpou', 'mfo', 'records'], 'integer'],
             [['deposit', 'deposit_1', 'deposit_3'], 'number'],
