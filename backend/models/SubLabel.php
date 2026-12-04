@@ -54,7 +54,7 @@ class SubLabel extends \yii\db\ActiveRecord
     public function rules()
     {
         return [
-            [['name', 'label_type_id'], 'required'],
+            [['name', 'label_type_id', 'lang_id'], 'required'],
             [['date_added', 'last_update'], 'safe'],
             [['name'], 'string', 'max' => 100],
             [['url'], 'string', 'max' => 50],
