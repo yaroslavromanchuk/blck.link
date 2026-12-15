@@ -46,6 +46,7 @@ use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 use Box\Spout\Writer\Common\Creator\WriterEntityFactory;
+use yii\web\Response;
 
 /**
  * InvoiceItemsController implements the CRUD actions for InvoiceItems model.
@@ -223,7 +224,7 @@ class InvoiceItemsController extends Controller
             Yii::$app->session->setFlash('error', 'Неможна видаляти записи з інвойсу в статусі Проведений.');
 
             if (Yii::$app->request->isAjax) {
-                Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+                Yii::$app->response->format = Response::FORMAT_JSON;
                 return ['success' => false];
             }
 
@@ -234,10 +235,9 @@ class InvoiceItemsController extends Controller
         }
         
         Yii::$app->db->beginTransaction();
+
         try {
             if ($model->delete() !== false) {
-                $model->invoice->calculate();
-                
                 Yii::$app->db->createCommand(
                     "UPDATE aggregator_report_item ari
                             INNER JOIN track t ON t.id = ari.track_id and t.artist_id = {$model->artist_id}
@@ -251,11 +251,13 @@ class InvoiceItemsController extends Controller
                          WHERE ii.`payment_invoice_id`= {$model->invoice_id}
                          AND ii.`artist_id`= {$model->artist_id}"
                 )->execute();
+
+                $model->invoice->calculate();
                 
-                if (in_array($model->invoice->invoice_status_id, [2, 4]) // проведених або в процесі виплати
+                if (in_array($model->invoice->invoice_status_id, [InvoiceStatus::Calculated, InvoiceStatus::InProgress]) // проведених або в процесі виплати
                     && in_array($model->invoice->invoice_type, [InvoiceType::$credit, InvoiceType::$costs, InvoiceType::$advance])
                 ) {
-                    Artist::calculationDeposit($model->artist_id);
+                    ArtistBalanceService::updateArtistDeposits($model->artist_id);
                     
                     /** видаляємо розподілення для цього пункту виплати (payout item) */
                     InvoiceAllocationService::deleteAllocation($model->id);
@@ -269,13 +271,13 @@ class InvoiceItemsController extends Controller
             Yii::$app->db->transaction->rollBack();
             Yii::$app->session->setFlash('error', 'Помилка при видаленні запису: ' . $e->getMessage());
             
-            Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+            Yii::$app->response->format = Response::FORMAT_JSON;
             
             return ['success' => false];
         }
 
         if (Yii::$app->request->isAjax) {
-            Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+            Yii::$app->response->format = Response::FORMAT_JSON;
             return ['success' => true];
         }
 
@@ -292,7 +294,7 @@ class InvoiceItemsController extends Controller
      * Finds the InvoiceItems model based on its primary key value.
      * If the model is not found, a 404 HTTP exception will be thrown.
      * @param integer $id
-     * @return InvoiceItems the loaded model
+     * @return void the loaded model
      * @throws NotFoundHttpException if the model cannot be found
      * @deprecated
      */
@@ -732,10 +734,10 @@ class InvoiceItemsController extends Controller
      *
      * @param int $invoiceId
      * @param int $trackId
-     * @return \yii\web\Response
+     * @return Response
      * @throws NotFoundHttpException
      */
-    public function actionRecalculateTrack(int $invoiceId, int $trackId): \yii\web\Response
+    public function actionRecalculateTrack(int $invoiceId, int $trackId): Response
     {
         $invoice = Invoice::findOne($invoiceId);
         if ($invoice === null) {
