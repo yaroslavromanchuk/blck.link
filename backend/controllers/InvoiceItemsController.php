@@ -2172,7 +2172,7 @@ class InvoiceItemsController extends Controller
                           AND ii2.artist_id = :artist_id
                          # AND i2.quarter = i.quarter
                          # AND i2.year = i.year
-                        AND (i2.year < i.year or (i2.year = i.year AND i2.quarter <= i.quarter))
+                       # AND (i2.year < i.year or (i2.year = i.year AND i2.quarter <= i.quarter))
                         GROUP BY i.currency_id, ari.track_id, ari.platform, ari.country, ari.date_report
                         ) as qq
                     LEFT JOIN currency c ON c.currency_id= qq.currency_id
