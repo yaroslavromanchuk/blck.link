@@ -169,7 +169,7 @@ class ArtistBalanceService
 
         // Ініціалізувати результат з типів балансу з БД
         foreach ($balanceTypes as $type) {
-            if ($balance->artist->artist_type_id == 2 && $type->log_type_id == 7) {
+            if ($balance->artist->type_id == 2 && $type->log_type_id == 7) {
                 // Для Partner не показуємо Feature Income
                 continue;
             }

@@ -235,21 +235,22 @@ class InvoiceItemsController extends Controller
         }
         
         Yii::$app->db->beginTransaction();
-
+        $artist_id = $model->artist_id;
+        $invoice_id = $model->invoice_id;
         try {
             if ($model->delete() !== false) {
                 Yii::$app->db->createCommand(
                     "UPDATE aggregator_report_item ari
-                            INNER JOIN track t ON t.id = ari.track_id and t.artist_id = {$model->artist_id}
+                            INNER JOIN track t ON t.id = ari.track_id and t.artist_id = {$artist_id}
                         SET ari.payment_invoice_id = null
-                        WHERE ari.payment_invoice_id = {$model->invoice_id}"
+                        WHERE ari.payment_invoice_id = {$invoice_id}"
                 )->execute();
                 
                 Yii::$app->db->createCommand(
                     "UPDATE `invoice_items` ii
                         SET ii.`payment_invoice_id`= null
-                         WHERE ii.`payment_invoice_id`= {$model->invoice_id}
-                         AND ii.`artist_id`= {$model->artist_id}"
+                         WHERE ii.`payment_invoice_id`= {$invoice_id}
+                         AND ii.`artist_id`= {$artist_id}"
                 )->execute();
 
                 $model->invoice->calculate();
@@ -257,13 +258,13 @@ class InvoiceItemsController extends Controller
                 if (in_array($model->invoice->invoice_status_id, [InvoiceStatus::Calculated, InvoiceStatus::InProgress]) // проведених або в процесі виплати
                     && in_array($model->invoice->invoice_type, [InvoiceType::$credit, InvoiceType::$costs, InvoiceType::$advance])
                 ) {
-                    ArtistBalanceService::updateArtistDeposits($model->artist_id);
+                    ArtistBalanceService::updateArtistDeposits($artist_id);
                     
                     /** видаляємо розподілення для цього пункту виплати (payout item) */
                     InvoiceAllocationService::deleteAllocation($model->id);
                 } else if ($model->invoice->invoice_type == InvoiceType::$debit) {
                     // видаляємо баланс юзера
-                    UserBalance::deleteAll(['invoice_id' => $model->invoice_id, 'artist_id' => $model->artist_id]);
+                    UserBalance::deleteAll(['invoice_id' => $invoice_id, 'artist_id' => $artist_id]);
                 }
             }
             Yii::$app->db->transaction->commit();
@@ -2169,8 +2170,9 @@ class InvoiceItemsController extends Controller
 
                         WHERE ii.invoice_id in ($invoiceIds)
                           AND ii2.artist_id = :artist_id
-                          AND i2.quarter = i.quarter
-                          AND i2.year = i.year
+                         # AND i2.quarter = i.quarter
+                         # AND i2.year = i.year
+                        AND (i2.year < i.year or (i2.year = i.year AND i2.quarter <= i.quarter))
                         GROUP BY i.currency_id, ari.track_id, ari.platform, ari.country, ari.date_report
                         ) as qq
                     LEFT JOIN currency c ON c.currency_id= qq.currency_id
