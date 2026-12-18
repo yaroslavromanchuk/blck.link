@@ -7,7 +7,9 @@ use yii\helpers\Url;
     <div class="nav_menu">
         <nav class="" role="navigation">
             <div class="nav toggle">
-                <a id="menu_toggle" href="javascript:void(0)"><i class="fa fa-bars"></i></a>
+                <a id="menu_toggle" href="javascript:void(0)" aria-controls="sidebar-menu" aria-expanded="false" aria-label="Відкрити меню">
+                    <i class="fa fa-bars" aria-hidden="true"></i>
+                </a>
             </div>
 
             <ul class="nav navbar-nav navbar-right">
